@@ -47,6 +47,16 @@ export interface GitCall {
 	readonly timeoutMs?: number;
 	/** The most the command may write to stdout. */
 	readonly maxBytes?: number;
+	readonly stdin?: string;
+	/** Author and committer of what the command makes. */
+	readonly identity?: Identity;
+}
+
+export interface Identity {
+	readonly name: string;
+	readonly email: string;
+	/** Whole seconds. */
+	readonly at: Date;
 }
 
 export interface GitResult {
@@ -121,7 +131,7 @@ const CONFIG = [
 ] as const;
 
 function globals(call: GitCall): string[] {
-	const { gitDir, workTree, index: _, settings = {}, attributes, fsck = "strict" } = call;
+	const { gitDir, workTree, settings = {}, attributes, fsck = "strict" } = call;
 	const legacy = fsck === "legacy" ? LEGACY_FSCK.map((id) => `fetch.fsck.${id}=warn`) : [];
 	const own = Object.entries(settings).map(([name, value]) => `${name}=${value}`);
 	return [
@@ -142,10 +152,19 @@ export function gitRunner(path: string = process.env.PATH ?? ""): Git {
 		return new Promise((resolve, reject) => {
 			const env: Record<string, string> = { PATH: path, ...ENV };
 			if (call.index !== undefined) env.GIT_INDEX_FILE = call.index;
+			if (call.identity) {
+				const { name, email, at } = call.identity;
+				const date = `@${Math.floor(at.getTime() / 1000)} +0000`;
+				for (const who of ["AUTHOR", "COMMITTER"]) {
+					env[`GIT_${who}_NAME`] = name;
+					env[`GIT_${who}_EMAIL`] = email;
+					env[`GIT_${who}_DATE`] = date;
+				}
+			}
 			const child = spawn("git", [...globals(call), ...args], {
 				cwd: tmpdir(),
 				env,
-				stdio: ["ignore", "pipe", "pipe"],
+				stdio: ["pipe", "pipe", "pipe"],
 				// A group of its own, so what git starts ends with it.
 				detached: true,
 			});
@@ -170,6 +189,9 @@ export function gitRunner(path: string = process.env.PATH ?? ""): Git {
 			child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
 				if (stderr.length < MAX_STDERR) stderr += chunk.slice(0, MAX_STDERR - stderr.length);
 			});
+			// A command that does not read its input closes it.
+			child.stdin.on("error", () => {});
+			child.stdin.end(call.stdin ?? "");
 			child.on("error", (error) => {
 				clearTimeout(timer);
 				reject(error);

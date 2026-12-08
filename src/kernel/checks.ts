@@ -14,7 +14,8 @@ export const HOME = "/home/agent";
 export const COMMAND_WALL_SECONDS = 15 * 60;
 /** Of each stream of a failed command. */
 export const MAX_TAIL = 16 * 1024;
-const LIMITS = { memoryMb: 4096, cpus: 2, pids: 1024 } as const;
+/** Of each setup, check and agent container. The agent needs at least 512 processes. */
+export const STEP_LIMITS = { memoryMb: 4096, cpus: 2, pids: 1024 } as const;
 /** The most changed paths setup reports. */
 const MAX_CHANGES = 50;
 
@@ -44,7 +45,7 @@ export interface CheckOptions {
 }
 
 /** Keeps the last `max` bytes of a stream that is read to its end. */
-function tailOf(stream: Readable, max: number): () => string {
+export function tailOf(stream: Readable, max: number): () => string {
 	let kept = Buffer.alloc(0);
 	stream.on("data", (chunk: Buffer) => {
 		kept = Buffer.concat([kept, chunk]);
@@ -78,7 +79,7 @@ async function runCommands(
 			],
 			workdir: WORKSPACE,
 			networks: options.networks,
-			limits: { ...LIMITS, wallSeconds },
+			limits: { ...STEP_LIMITS, wallSeconds },
 		});
 		container.stdin.end();
 		const stdout = tailOf(container.stdout, MAX_TAIL);

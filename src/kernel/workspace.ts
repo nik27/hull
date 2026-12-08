@@ -135,7 +135,8 @@ export async function listTree(
 	commit: string,
 	paths: readonly string[] = [],
 ): Promise<TreeEntry[]> {
-	const args = ["ls-tree", "-r", "-z", "--full-tree", commit, "--", ...paths];
+	const literal = paths.map((file) => `:(literal)${file}`);
+	const args = ["ls-tree", "-r", "-z", "--full-tree", commit, "--", ...literal];
 	const listing = await mustBytes(git, args, { gitDir, maxBytes: 512 * 1024 * 1024 });
 	return records(listing).map((record) => {
 		const tab = record.indexOf(9);
@@ -167,6 +168,12 @@ async function initBare(git: Git, gitDir: string, format: ObjectFormat): Promise
 const FETCH = ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head"];
 FETCH.push("--no-auto-maintenance", "--no-recurse-submodules");
 
+/** The repository of a source: its `.git`, a file that points to one, or the source itself when bare. */
+export function sourceGitDir(source: string): string {
+	const inner = path.join(source, ".git");
+	return existsSync(inner) ? inner : source;
+}
+
 /**
  * Takes the commit `ref` names in the repository at `source` into a new bare repository at
  * `hostGit`, at depth 1. Only committed objects are read: nothing of the source's working tree.
@@ -179,8 +186,7 @@ export async function takeInput(
 	const { source, ref, hostGit } = options;
 	assertAbsolute(source, "the source");
 	assertAbsolute(hostGit, "the host repository");
-	const inner = path.join(source, ".git");
-	const gitDir = existsSync(inner) ? inner : source;
+	const gitDir = sourceGitDir(source);
 	const found = await git(["rev-parse", "--show-object-format"], { gitDir });
 	const format = found.stdout.toString("utf8").trim();
 	if (found.code !== 0 || (format !== "sha1" && format !== "sha256")) {
@@ -205,7 +211,7 @@ export async function takeInput(
 }
 
 /** An index for one use, and nothing of it left after. */
-async function withIndex<T>(
+export async function withIndex<T>(
 	input: Input,
 	workTree: string,
 	use: (call: GitCall) => Promise<T>,
