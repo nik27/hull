@@ -1,0 +1,253 @@
+import { randomBytes } from "node:crypto";
+import {
+	appendFileSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { ownerAlive, startOf as psStartOf, type StartOf } from "./docker/owner.ts";
+import type { RunId } from "./docker/spec.ts";
+import type { Report } from "./report.ts";
+
+export type Outcome = "delivered" | "needs_you" | "failed" | "stopped";
+
+export type NeedsYou =
+	| "spend_cap"
+	| "refused_path"
+	| "deps_changed"
+	| "no_change"
+	| "verify_red"
+	| "report_blocked";
+
+export type Failure =
+	| "input_refused"
+	| "config"
+	| "setup_failed"
+	| "setup_changed"
+	| "agent_failed"
+	| "agent_timeout"
+	| "result_refused"
+	| "run_wall"
+	/** Derived on read, never written. */
+	| "owner_gone"
+	| "error";
+
+export interface CommandFailed {
+	readonly step: "setup" | "verify";
+	readonly command: string;
+	readonly code: number;
+	readonly timedOut: boolean;
+	/** Untrusted. */
+	readonly stdoutTail: string;
+	/** Untrusted. */
+	readonly stderrTail: string;
+}
+
+/** Summed over the run's metered requests. */
+export interface Tokens {
+	readonly input: number;
+	readonly output: number;
+	readonly cacheRead: number;
+	readonly cacheWrite: number;
+}
+
+/** `run.json`. Written only by the run's own process. Holds no key or token. */
+export interface RunRecord {
+	readonly id: RunId;
+	readonly state: "running" | "ended";
+	readonly outcome?: Outcome;
+	readonly reason?: NeedsYou | Failure;
+	/** Untrusted: a path, or what a tool said. */
+	readonly detail?: string;
+	/** `pid.start` of the process that runs it. */
+	readonly owner: string;
+	readonly startedAt: string;
+	readonly endedAt?: string;
+	/** Untrusted. */
+	readonly task: string;
+	readonly repo: string;
+	readonly ref: string;
+	readonly base?: string;
+	readonly model: string;
+	readonly effort?: string;
+	readonly capUsd: number;
+	/** In micro-dollars, as the proxy metered it. */
+	readonly spent: number;
+	readonly tokens?: Tokens;
+	readonly commit?: string;
+	readonly branch?: string;
+	/** Untrusted. */
+	readonly report?: Report;
+	/** Untrusted. */
+	readonly changed?: readonly string[];
+	readonly changedMore?: number;
+	readonly failed?: CommandFailed;
+}
+
+/** `text` may hold untrusted parts. */
+export interface RunEvent {
+	readonly at: string;
+	readonly step: string;
+	readonly text: string;
+}
+
+export const RUN_FILE = "run.json";
+export const EVENTS_FILE = "events.ndjson";
+/** Copies and the host repository; removed after the run. */
+export const SCRATCH_DIR = "scratch";
+/** Ids read in are checked against it, so none walks out of the store. */
+const ID = /^\d{8}-\d{6}-[0-9a-f]{4}$/;
+
+/** `~/.hull`, or `HULL_HOME`. */
+export function hullHome(env: Readonly<Record<string, string | undefined>>): string {
+	const home = env.HULL_HOME;
+	if (home !== undefined && home !== "") return path.resolve(home);
+	return path.join(homedir(), ".hull");
+}
+
+export const runsDir = (home: string): string => path.join(home, "runs");
+
+/** `YYYYMMDD-HHMMSS-xxxx` UTC: sorts by start, and is a valid branch name. */
+export function newRunId(now: Date = new Date(), random: Uint8Array = randomBytes(2)): RunId {
+	const stamp = now.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+	return `${stamp}-${Buffer.from(random.subarray(0, 2)).toString("hex")}`;
+}
+
+export const isRunId = (id: string): boolean => ID.test(id);
+
+export class UnknownRun extends Error {
+	constructor(id: string) {
+		super(`no run ${JSON.stringify(id)}`);
+		this.name = "UnknownRun";
+	}
+}
+
+const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
+
+function runDir(home: string, id: string): string {
+	if (!isRunId(id)) throw new UnknownRun(id);
+	return path.join(runsDir(home), id);
+}
+
+/** Rename, so a reader sees the old record or the new one. */
+function writeRecord(dir: string, record: RunRecord): void {
+	const temporary = path.join(dir, `.${RUN_FILE}.${process.pid}`);
+	writeFileSync(temporary, `${JSON.stringify(record, null, "\t")}\n`, { mode: 0o600 });
+	renameSync(temporary, path.join(dir, RUN_FILE));
+}
+
+/** Written only by the process that runs it. */
+export interface RunFiles {
+	readonly dir: string;
+	readonly record: () => RunRecord;
+	update(change: Partial<RunRecord>): RunRecord;
+	event(step: string, text: string, at?: Date): RunEvent;
+}
+
+/** The run's directory must be new. */
+export function createRun(home: string, record: RunRecord): RunFiles {
+	const dir = runDir(home, record.id);
+	mkdirSync(runsDir(home), { recursive: true, mode: 0o700 });
+	mkdirSync(dir, { mode: 0o700 });
+	let current = record;
+	writeRecord(dir, current);
+	writeFileSync(path.join(dir, EVENTS_FILE), "", { mode: 0o600, flag: "wx" });
+	return {
+		dir,
+		record: () => current,
+		update(change) {
+			current = { ...current, ...change };
+			writeRecord(dir, current);
+			return current;
+		},
+		event(step, text, at = new Date()) {
+			const event = { at: at.toISOString(), step, text };
+			appendFileSync(path.join(dir, EVENTS_FILE), `${JSON.stringify(event)}\n`);
+			return event;
+		},
+	};
+}
+
+function parseRecord(text: string): RunRecord | undefined {
+	try {
+		const value = JSON.parse(text) as Partial<RunRecord>;
+		if (typeof value !== "object" || value === null) return undefined;
+		if (typeof value.id !== "string" || !isRunId(value.id)) return undefined;
+		if (value.state !== "running" && value.state !== "ended") return undefined;
+		const texts = [value.owner, value.startedAt, value.task, value.repo, value.ref, value.model];
+		if (texts.some((text) => typeof text !== "string")) return undefined;
+		if (!Number.isFinite(value.capUsd) || !Number.isFinite(value.spent)) return undefined;
+		return value as RunRecord;
+	} catch {
+		return undefined;
+	}
+}
+
+/** A running record whose process is gone reads as failed; the file stays as its owner wrote it. */
+export function settled(record: RunRecord, start: StartOf = psStartOf): RunRecord {
+	if (record.state !== "running") return record;
+	// An owner that is no `pid.start` counts as gone.
+	if (ownerAlive(record.owner, start)) return record;
+	return { ...record, state: "ended", outcome: "failed", reason: "owner_gone" };
+}
+
+export function readRecord(home: string, id: string): RunRecord | undefined {
+	let text: string;
+	try {
+		text = readFileSync(path.join(runDir(home, id), RUN_FILE), "utf8");
+	} catch (error) {
+		if (error instanceof UnknownRun || isMissing(error)) return undefined;
+		throw error;
+	}
+	return parseRecord(text);
+}
+
+/** Newest first; unreadable runs left out. */
+export function listRuns(home: string): RunRecord[] {
+	let names: string[];
+	try {
+		names = readdirSync(runsDir(home));
+	} catch (error) {
+		if (isMissing(error)) return [];
+		throw error;
+	}
+	return names
+		.filter(isRunId)
+		.sort()
+		.reverse()
+		.flatMap((id) => readRecord(home, id) ?? []);
+}
+
+/** From byte `offset`. A cut last line waits for the next read. */
+export function readEvents(
+	home: string,
+	id: string,
+	offset = 0,
+): { events: RunEvent[]; next: number } {
+	const file = path.join(runDir(home, id), EVENTS_FILE);
+	let bytes: Buffer;
+	try {
+		bytes = readFileSync(file).subarray(offset);
+	} catch (error) {
+		if (isMissing(error)) return { events: [], next: offset };
+		throw error;
+	}
+	const end = bytes.lastIndexOf(10) + 1;
+	const events = bytes
+		.subarray(0, end)
+		.toString("utf8")
+		.split("\n")
+		.flatMap((line) => {
+			try {
+				const value = JSON.parse(line) as RunEvent;
+				return typeof value.step === "string" && typeof value.text === "string" ? [value] : [];
+			} catch {
+				return [];
+			}
+		});
+	return { events, next: offset + end };
+}

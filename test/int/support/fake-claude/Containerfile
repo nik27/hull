@@ -1,0 +1,6 @@
+# The agent image with a stand-in for Claude Code. Tests only.
+ARG BASE
+FROM ${BASE}
+USER root
+COPY --chmod=0755 claude.mjs /usr/local/bin/claude
+USER 65534:65534
