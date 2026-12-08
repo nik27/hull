@@ -15,6 +15,16 @@ describe("decide", () => {
 			{ outcome: "needs_you", reason: "spend_cap" },
 		],
 		[
+			"the spend cap over the turn cap",
+			{ spendCapped: true, agent: "turn_cap" },
+			{ outcome: "needs_you", reason: "spend_cap" },
+		],
+		[
+			"the turn cap over the result's checks",
+			{ ...clean, agent: "turn_cap", refused: "CLAUDE.md", verifyFailed: true },
+			{ outcome: "needs_you", reason: "turn_cap" },
+		],
+		[
 			"an agent failure over the result's checks",
 			{ ...clean, agent: "failed", refused: "CLAUDE.md" },
 			{ outcome: "failed", reason: "agent_failed" },

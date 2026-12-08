@@ -30,6 +30,7 @@ describe("the model proxy", () => {
 			"prices.ts",
 			"scan.ts",
 			"server.ts",
+			"tunnel.ts",
 		]);
 	});
 
@@ -53,8 +54,7 @@ describe("the model proxy", () => {
 			prompt: "Say ok",
 			model: "claude-sonnet-5-5",
 			tools: AGENT_TOOLS,
-			baseUrl: peer.proxy.baseUrl,
-			token: peer.proxy.token,
+			access: { kind: "proxy", baseUrl: peer.proxy.baseUrl, token: peer.proxy.token },
 		});
 		const spec = agentSpec(run, {
 			command: invocation.command,

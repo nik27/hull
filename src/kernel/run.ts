@@ -4,14 +4,15 @@ import { AGENT_WALL_SECONDS, type AgentRun, runAgent } from "./agent.ts";
 import { writeBranch } from "./branch.ts";
 import { brief, repoInstructions } from "./brief.ts";
 import { type CheckOptions, type CommandFailure, setup, verify } from "./checks.ts";
-import type { Effort } from "./claude.ts";
+import type { Effort, ModelAccess } from "./claude.ts";
 import { ConfigError, type RepoConfig, readConfig } from "./config.ts";
 import { dependencyChange } from "./deps.ts";
 import type { Docker } from "./docker/docker.ts";
 import { createRunNetworks } from "./docker/peer.ts";
 import type { Git } from "./git.ts";
 import { agentImage, proxyImage } from "./image.ts";
-import { startProxy } from "./model-proxy.ts";
+import { leakedPath } from "./leak.ts";
+import { type RunProxy, startProxy, startTunnel } from "./model-proxy.ts";
 import { type Decision, decide, type Facts, verifyCounts } from "./outcome.ts";
 import type { UsageLine } from "./proxy/server.ts";
 import { BUILT_IN_REFUSED, refusedPath } from "./refused.ts";
@@ -39,8 +40,9 @@ export interface TaskOptions {
 	readonly docker: Docker;
 	readonly git: Git;
 	/** From `createRun`; task, repository, model and cap are read from its record. */
+	/** Made with the subscription token as its secret, when there is one. */
 	readonly files: RunFiles;
-	readonly key: string;
+	readonly auth: RunAuth;
 	readonly user: { readonly uid: number; readonly gid: number };
 	/** `stop` or Ctrl-C; the run then ends `stopped`. */
 	readonly signal?: AbortSignal;
@@ -50,6 +52,11 @@ export interface TaskOptions {
 	readonly images?: { readonly agent: string; readonly proxy: string };
 	readonly onEvent?: (event: RunEvent) => void;
 }
+
+/** The key reaches only the proxy; the subscription token only the agent. */
+export type RunAuth =
+	| { readonly kind: "api-key"; readonly key: string }
+	| { readonly kind: "subscription"; readonly token: string };
 
 type Ending = Decision & Partial<Pick<RunRecord, "failed">>;
 
@@ -126,6 +133,10 @@ export async function runTask(options: TaskOptions): Promise<RunRecord> {
 	const scratch = path.join(files.dir, SCRATCH_DIR);
 	let ending: Ending;
 	try {
+		const { auth } = options;
+		if (auth.kind === "subscription" && files.secret?.inText(auth.token) !== true) {
+			throw new Error("a subscription run's store must redact its token");
+		}
 		mkdirSync(scratch, { mode: 0o700 });
 		ending = await steps({ ...options, docker: guarded }, scratch, check);
 	} catch (error) {
@@ -140,6 +151,15 @@ export async function runTask(options: TaskOptions): Promise<RunRecord> {
 		try {
 			removeTree(scratch);
 		} catch {}
+	}
+	// A secret in anything written ends the run here, whatever else happened.
+	ending = files.clean(ending);
+	if (files.leaked() && ending.reason !== "token_leak") {
+		ending = {
+			outcome: "needs_you",
+			reason: "token_leak",
+			detail: "the run's output held the token",
+		};
 	}
 	// Event first: `show --follow` stops at the record's end, then reads events once more.
 	options.onEvent?.(files.event("end", [ending.outcome, ending.reason].filter(Boolean).join(": ")));
@@ -195,15 +215,21 @@ async function steps(options: TaskOptions, scratch: string, check: () => void): 
 	const agentWall = options.agentWallSeconds ?? AGENT_WALL_SECONDS;
 	const networks = await createRunNetworks(docker, run);
 	check();
-	const proxy = await startProxy(docker, {
-		run,
-		image: images.proxy,
-		networks,
-		key: options.key,
-		capUsd: record.capUsd,
-		// Plus time to start it.
-		wallSeconds: agentWall + 120,
-	});
+	// Plus time to start it.
+	const peer = { run, image: images.proxy, networks, wallSeconds: agentWall + 120 };
+	const { auth } = options;
+	let proxy: RunProxy | undefined;
+	let access: ModelAccess;
+	let stopPeer: () => Promise<unknown>;
+	if (auth.kind === "api-key") {
+		proxy = await startProxy(docker, { ...peer, key: auth.key, capUsd: record.capUsd });
+		access = { kind: "proxy", baseUrl: proxy.baseUrl, token: proxy.token };
+		stopPeer = proxy.stop;
+	} else {
+		const tunnel = await startTunnel(docker, peer);
+		access = { kind: "tunnel", proxyUrl: tunnel.proxyUrl, oauthToken: auth.token };
+		stopPeer = tunnel.stop;
+	}
 	let ran: AgentRun;
 	try {
 		check();
@@ -216,25 +242,29 @@ async function steps(options: TaskOptions, scratch: string, check: () => void): 
 		ran = await runAgent({
 			...step,
 			networks,
-			proxy,
+			access,
 			prompt,
 			model: record.model,
 			...(record.effort !== undefined && { effort: record.effort as Effort }),
 			wallSeconds: agentWall,
 		});
 	} finally {
-		const usage = await proxy.stop().catch(() => proxy.usage());
-		files.update({ spent: proxy.spent(), tokens: tokensOf(usage) });
+		await stopPeer().catch(() => {});
+		if (proxy !== undefined)
+			files.update({ spent: proxy.spent(), tokens: tokensOf(proxy.usage()) });
 	}
 	try {
 		check();
 		// The proxy refuses only at the cap; an upstream 402 is the account's.
-		const spendCapped = proxy.spent() >= Math.round(record.capUsd * 1_000_000);
+		const spendCapped =
+			proxy !== undefined && proxy.spent() >= Math.round(record.capUsd * 1_000_000);
 		const agentEnded = ran.exit.timedOut
 			? "timeout"
-			: ran.exit.code !== 0 || ran.stream.result !== "ok"
-				? "failed"
-				: "ok";
+			: ran.stream.result === "turn_cap"
+				? "turn_cap"
+				: ran.exit.code !== 0 || ran.stream.result !== "ok"
+					? "failed"
+					: "ok";
 		const facts: Facts = { spendCapped, agent: agentEnded, report: ran.report.status };
 		files.update({ report: ran.report });
 		const early = decide(facts);
@@ -275,6 +305,14 @@ async function finish(
 	if (result.kind === "no_change") return decide({ ...at.facts, noChange: true });
 	const { commit } = result;
 	const changed = await changedPaths(git, input, commit);
+	// Before anything reaches the repository: no branch, no objects.
+	const matcher = files.secret;
+	if (options.auth.kind === "subscription" && matcher !== undefined) {
+		const leaked = await leakedPath(git, input, commit, changed, matcher);
+		if (leaked !== undefined) {
+			return { outcome: "needs_you", reason: "token_leak", detail: matcher.redact(leaked) };
+		}
+	}
 	files.update({
 		commit,
 		changed: changed.slice(0, MAX_CHANGED),

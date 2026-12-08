@@ -5,9 +5,8 @@ const base = {
 	prompt: "Fix the test",
 	model: "claude-sonnet-5-5",
 	tools: AGENT_TOOLS,
-	baseUrl: "http://10.232.0.2:8787",
-	token: "hull-run-token",
-};
+	access: { kind: "proxy", baseUrl: "http://10.232.0.2:8787", token: "hull-run-token" },
+} as const;
 
 describe("claudeInvocation", () => {
 	it("runs print mode with no permission prompts and nothing from the workspace", () => {
@@ -28,6 +27,8 @@ describe("claudeInvocation", () => {
 			"--no-session-persistence",
 			"--model",
 			"claude-sonnet-5-5",
+			"--max-turns",
+			"200",
 			"--effort",
 			"high",
 		]);
@@ -39,6 +40,21 @@ describe("claudeInvocation", () => {
 		expect(env).toEqual({
 			ANTHROPIC_BASE_URL: "http://10.232.0.2:8787",
 			ANTHROPIC_AUTH_TOKEN: "hull-run-token",
+			CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+			CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+		});
+	});
+
+	it("gives a subscription run the tunnel and the person's token, and no proxy address", () => {
+		const access = {
+			kind: "tunnel",
+			proxyUrl: "http://10.232.0.2:8787",
+			oauthToken: "sk-ant-oat-x",
+		} as const;
+		const { env } = claudeInvocation({ ...base, access });
+		expect(env).toEqual({
+			HTTPS_PROXY: "http://10.232.0.2:8787",
+			CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-x",
 			CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 			CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
 		});
@@ -105,6 +121,21 @@ describe("streamReader", () => {
 		});
 		expect(read(INIT, "not json", SUCCESS).result).toBe("missing");
 		expect(read(INIT, SUCCESS, "[1]").result).toBe("missing");
+	});
+
+	it("reads a stop at --max-turns as the turn cap, not a failure", () => {
+		const capped = {
+			...SUCCESS,
+			subtype: "error_max_turns",
+			is_error: true,
+			terminal_reason: "max_turns",
+			num_turns: 201,
+			result: "Reached maximum number of turns (200)",
+		};
+		expect(read(INIT, ASSISTANT, capped)).toMatchObject({ result: "turn_cap", turns: 201 });
+		// Only both fields together: another error that names max_turns stays an error.
+		expect(read(INIT, { ...capped, subtype: "error_during_execution" }).result).toBe("error");
+		expect(read(INIT, capped, "garbled").result).toBe("missing");
 	});
 
 	it("says missing when no result came", () => {

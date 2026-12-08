@@ -70,7 +70,7 @@ it("takes a small task on a Node repo to a verified hull/<id> branch", async () 
 		...base,
 		snapshot: done.snapshot,
 		networks,
-		proxy,
+		access: { kind: "proxy", baseUrl: proxy.baseUrl, token: proxy.token },
 		prompt,
 		model: "claude-sonnet-5-5",
 		wallSeconds: 600,

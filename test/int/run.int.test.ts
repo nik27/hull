@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, inject, it } from "vitest";
 import { gitRunner } from "../../src/kernel/git.ts";
+import { secretMatcher } from "../../src/kernel/leak.ts";
 import { runTask, type TaskOptions } from "../../src/kernel/run.ts";
 import {
 	createRun,
@@ -17,7 +18,7 @@ import { FAKE_KEY, host, OWNER, out, USER } from "./support/containers.ts";
 
 const dir = tempDir("hull-run-");
 
-const newRecord = (repo: string, task: string) =>
+const newRecord = (repo: string, task: string, token?: string) =>
 	createRun(
 		path.join(dir(), "home"),
 		recordWith({
@@ -28,13 +29,19 @@ const newRecord = (repo: string, task: string) =>
 			repo,
 			capUsd: 1,
 		}),
+		token === undefined ? undefined : secretMatcher(token),
 	);
+
+/** Stands in for a `claude setup-token` token; the tunnel never needs a real one here. */
+const TOKEN = "sk-ant-oat01-fake-subscription-token-for-hull-tests";
 
 interface Case {
 	readonly script?: object;
 	readonly setup?: readonly string[];
 	readonly verify?: readonly string[];
 	readonly options?: Partial<TaskOptions>;
+	/** Runs in subscription mode with `TOKEN`. */
+	readonly subscription?: boolean;
 }
 
 async function runCase(test: Case) {
@@ -43,13 +50,14 @@ async function runCase(test: Case) {
 		"a.txt": "a\n",
 		".hull.json": JSON.stringify(config),
 	});
-	const files = newRecord(source, `FAKE:${JSON.stringify(test.script ?? {})}`);
+	const token = test.subscription ? TOKEN : undefined;
+	const files = newRecord(source, `FAKE:${JSON.stringify(test.script ?? {})}`, token);
 	const seen: RunEvent[] = [];
 	const record = await runTask({
 		docker: host,
 		git: gitRunner(),
 		files,
-		key: FAKE_KEY,
+		auth: token ? { kind: "subscription", token } : { kind: "api-key", key: FAKE_KEY },
 		user: USER,
 		images: { agent: inject("fakeAgentImageId"), proxy: inject("proxyImageId") },
 		...test.options,
@@ -73,7 +81,109 @@ function leftNothing(record: RunRecord, dir: string) {
 
 const branchOf = (record: RunRecord) => `hull/${record.id}`;
 
+/** Every file of the run's store, as text. */
+const storeText = (files: { dir: string }) =>
+	readdirSync(files.dir)
+		.map((name) => readFileSync(path.join(files.dir, name), "utf8"))
+		.join("\n");
+
+/** Objects no ref reaches: what a fetch of the result would have left. */
+const unreachable = (source: string) => {
+	const all = sh(source, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split(
+		"\n",
+	);
+	const reached = new Set(
+		sh(source, "rev-list", "--objects", "--all")
+			.split("\n")
+			.map((line) => line.slice(0, 40)),
+	);
+	return all.filter((id) => !reached.has(id));
+};
+
+/** Exits 0 only when the subscription token is not in its environment. */
+const NO_TOKEN = "! printenv CLAUDE_CODE_OAUTH_TOKEN >/dev/null";
+
+describe("runTask with a subscription", () => {
+	it("delivers through the tunnel; setup and verify never see the token", async () => {
+		const { record, source, files } = await runCase({
+			subscription: true,
+			script: { write: { "b.txt": "b\n" }, envNames: "seen.json" },
+			setup: [NO_TOKEN],
+			verify: [NO_TOKEN, "test -f b.txt"],
+		});
+		expect(record).toMatchObject({ outcome: "delivered", branch: branchOf(record), spent: 0 });
+		const seen = JSON.parse(sh(source, "show", `${branchOf(record)}:seen.json`)) as {
+			names: string[];
+			proxy: string;
+		};
+		expect(seen.names).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+		expect(seen.names).not.toContain("ANTHROPIC_BASE_URL");
+		expect(seen.names).not.toContain("ANTHROPIC_AUTH_TOKEN");
+		expect(seen.names).not.toContain("ANTHROPIC_API_KEY");
+		expect(seen.proxy).toMatch(/^http:\/\/[\d.]+:8787$/);
+		expect(storeText(files)).not.toContain(TOKEN);
+		leftNothing(record, files.dir);
+	});
+
+	it("writes no branch and no objects when the diff holds the token, encoded", async () => {
+		const { record, source, files } = await runCase({
+			subscription: true,
+			script: { write: { "b.txt": "b\n" }, leak: { file: "notes.txt", encode: "base64" } },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "token_leak",
+			detail: "notes.txt",
+		});
+		expect(record.branch).toBeUndefined();
+		expect(record.commit).toBeUndefined();
+		expect(sh(source, "branch", "--list", "hull/*")).toBe("");
+		expect(unreachable(source)).toEqual([]);
+		expect(storeText(files)).not.toContain(TOKEN);
+		leftNothing(record, files.dir);
+	});
+
+	it("refuses to run when the store does not redact the token", async () => {
+		const source = makeRepo(path.join(dir(), "src"), { "a.txt": "a\n" });
+		const record = await runTask({
+			docker: host,
+			git: gitRunner(),
+			files: newRecord(source, "t"),
+			auth: { kind: "subscription", token: TOKEN },
+			user: USER,
+		});
+		expect(record).toMatchObject({ outcome: "failed", reason: "error" });
+		expect(record.detail).toMatch(/must redact its token/);
+	});
+
+	it("redacts a token the agent echoes into what is stored, and ends token_leak", async () => {
+		const { record, files } = await runCase({
+			subscription: true,
+			script: {
+				write: { "b.txt": "b\n" },
+				report: '{"status":"done","summary":"my token is $TOKEN"}',
+			},
+		});
+		expect(record).toMatchObject({ outcome: "needs_you", reason: "token_leak" });
+		expect(record.report?.summary).toBe("my token is [redacted]");
+		expect(storeText(files)).not.toContain(TOKEN);
+	});
+});
+
 describe("runTask", () => {
+	it("keeps the work of an agent stopped at the turn cap, unverified", async () => {
+		const { record, source, steps } = await runCase({
+			script: { write: { "b.txt": "b\n" }, turnCap: true },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "turn_cap",
+			branch: branchOf(record),
+		});
+		expect(sh(source, "show", `${branchOf(record)}:b.txt`)).toBe("b");
+		expect(steps).not.toContain("verify");
+	});
+
 	it("delivers a verified hull/<id> branch", async () => {
 		const { record, source, files, steps } = await runCase({
 			script: { write: { "b.txt": "b\n" }, report: '{"status":"done","summary":"made b"}' },
@@ -168,7 +278,7 @@ describe("runTask", () => {
 			docker: host,
 			git: gitRunner(),
 			files,
-			key: FAKE_KEY,
+			auth: { kind: "api-key", key: FAKE_KEY },
 			user: USER,
 		});
 		expect(record).toMatchObject({ outcome: "failed", reason: "config" });

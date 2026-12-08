@@ -5,6 +5,7 @@ import {
 	AGENT_TOOLS,
 	claudeInvocation,
 	type Effort,
+	type ModelAccess,
 	type StreamReport,
 	streamReader,
 } from "./claude.ts";
@@ -27,8 +28,8 @@ export interface AgentOptions {
 	readonly input: Input;
 	readonly snapshot: Snapshot;
 	readonly networks: RunNetworks;
-	/** The token is worth nothing outside this proxy. */
-	readonly proxy: { readonly baseUrl: string; readonly token: string };
+	/** A run token worth nothing outside its proxy, or the subscription token through the tunnel. */
+	readonly access: ModelAccess;
 	readonly user: { readonly uid: number; readonly gid: number };
 	readonly prompt: string;
 	readonly model: string;
@@ -51,7 +52,7 @@ export interface AgentRun {
 }
 
 /**
- * Sealed: reaches only the run's proxy and holds the run token, never the key. Its work is read
+ * Sealed: reaches only the run's peer, and never holds the key. Its work is read
  * only after its container is gone.
  */
 export async function runAgent(options: AgentOptions): Promise<AgentRun> {
@@ -65,8 +66,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentRun> {
 			model: options.model,
 			...(options.effort !== undefined && { effort: options.effort }),
 			tools: AGENT_TOOLS,
-			baseUrl: options.proxy.baseUrl,
-			token: options.proxy.token,
+			access: options.access,
 		});
 		const container = await docker.start(
 			stepSpec({

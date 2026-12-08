@@ -35,22 +35,49 @@ if (script.probe) {
 	};
 	writeFileSync("/hull/out/seen.json", JSON.stringify(seen));
 }
+// Names only, and the proxy: no value that could be a secret.
+if (script.envNames) {
+	const names = Object.keys(process.env).sort();
+	writeFileSync(script.envNames, JSON.stringify({ names, proxy: process.env.HTTPS_PROXY ?? null }));
+}
+const token = process.env.CLAUDE_CODE_OAUTH_TOKEN ?? "";
+// Plants the subscription token, as an agent leaking it would.
+if (script.leak) {
+	const { file, encode } = script.leak;
+	writeFileSync(file, encode === "base64" ? Buffer.from(`T=${token}`).toString("base64") : token);
+}
 for (const [file, text] of Object.entries(script.write ?? {})) {
 	mkdirSync(path.dirname(file), { recursive: true });
 	writeFileSync(file, text);
 }
 for (const file of script.remove ?? []) rmSync(file, { recursive: true, force: true });
-if (script.report !== undefined) writeFileSync("/hull/out/report.json", script.report);
+if (script.report !== undefined) {
+	writeFileSync("/hull/out/report.json", script.report.replaceAll("$TOKEN", token));
+}
 if (script.sleep) await new Promise((resolve) => setTimeout(resolve, script.sleep * 1000));
 
 const event = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 event({ type: "system", subtype: "init", session_id: "fake" });
-event({
-	type: "result",
-	subtype: "success",
-	is_error: false,
-	terminal_reason: "completed",
-	num_turns: 1,
-	result: "fake done",
-	total_cost_usd: 0,
-});
+event(
+	script.turnCap
+		? {
+				type: "result",
+				subtype: "error_max_turns",
+				is_error: true,
+				terminal_reason: "max_turns",
+				num_turns: 201,
+				result: "Reached maximum number of turns (200)",
+				total_cost_usd: 0,
+			}
+		: {
+				type: "result",
+				subtype: "success",
+				is_error: false,
+				terminal_reason: "completed",
+				num_turns: 1,
+				result: "fake done",
+				total_cost_usd: 0,
+			},
+);
+// The real CLI exits non-zero at the turn cap.
+if (script.turnCap) process.exitCode = 1;

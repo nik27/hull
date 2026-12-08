@@ -1,12 +1,19 @@
 import path from "node:path";
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
-import { EFFORTS, type Effort } from "../kernel/claude.ts";
+import { EFFORTS, type Effort, MAX_TURNS } from "../kernel/claude.ts";
 import type { Docker } from "../kernel/docker/docker.ts";
 import { ownerOf, type StartOf } from "../kernel/docker/owner.ts";
 import { gitRunner } from "../kernel/git.ts";
+import { type SecretMatcher, secretMatcher } from "../kernel/leak.ts";
 import { exitCode } from "../kernel/outcome.ts";
 import { PRICES } from "../kernel/proxy/prices.ts";
-import { DEFAULT_MODEL, SPEND_CAP_USD, type TaskOptions } from "../kernel/run.ts";
+import {
+	DEFAULT_MODEL,
+	RUN_WALL_MS,
+	type RunAuth,
+	SPEND_CAP_USD,
+	type TaskOptions,
+} from "../kernel/run.ts";
 import {
 	createRun,
 	hullHome,
@@ -29,6 +36,7 @@ import {
 
 export const USAGE = `usage:
   hull run "<task>" [--repo <path>] [--ref <ref>] [--model <id>] [--effort <level>]
+           [--auth api-key|subscription]
   hull ls
   hull show <id> [--follow]
   hull stop <id>
@@ -89,6 +97,7 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		ref: { type: "string", default: "HEAD" },
 		model: { type: "string", default: DEFAULT_MODEL },
 		effort: { type: "string" },
+		auth: { type: "string", default: "api-key" },
 	});
 	const task = one(positionals, "task, in quotes");
 	if (task.trim() === "") throw new UsageError("the task is blank");
@@ -99,13 +108,31 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 	if (effort !== undefined && !EFFORTS.includes(effort as Effort)) {
 		throw new UsageError(`unknown effort; known: ${EFFORTS.join(", ")}`);
 	}
-	const key = deps.env.ANTHROPIC_API_KEY;
-	if (key === undefined || key.trim() === "") {
-		deps.err("hull run needs ANTHROPIC_API_KEY; it reaches only the run's model proxy\n");
-		return 1;
+	let auth: RunAuth;
+	let secret: SecretMatcher | undefined;
+	if (values.auth === "api-key") {
+		const key = deps.env.ANTHROPIC_API_KEY;
+		if (key === undefined || key.trim() === "") {
+			deps.err("hull run needs ANTHROPIC_API_KEY; it reaches only the run's model proxy\n");
+			return 1;
+		}
+		auth = { kind: "api-key", key };
+	} else if (values.auth === "subscription") {
+		const token = deps.env.CLAUDE_CODE_OAUTH_TOKEN?.trim() ?? "";
+		if (token.length < 16) {
+			deps.err(
+				"hull run --auth subscription needs CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`)\n",
+			);
+			return 1;
+		}
+		auth = { kind: "subscription", token };
+		secret = secretMatcher(token);
+	} else {
+		throw new UsageError("unknown auth; known: api-key, subscription");
 	}
+	const subscription = auth.kind === "subscription";
 
-	const files = createNew(hullHome(deps.env), (id) => ({
+	const files = createNew(hullHome(deps.env), secret, (id) => ({
 		id,
 		state: "running",
 		owner: ownerOf(deps.pid, deps.startOf),
@@ -115,11 +142,22 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		ref: values.ref,
 		model,
 		...(effort !== undefined && { effort }),
-		capUsd: SPEND_CAP_USD,
+		...(subscription && { auth: "subscription" as const }),
+		capUsd: subscription ? 0 : SPEND_CAP_USD,
 		spent: 0,
 	}));
 	const { id } = files.record();
-	deps.out(`run ${id} · cap ${dollars(SPEND_CAP_USD * 1_000_000)}\n`);
+	if (subscription) {
+		const wall = RUN_WALL_MS / 60_000;
+		deps.out(
+			`run ${id} · subscription · no dollar cap; wall ${wall} min, ${MAX_TURNS} turns per call\n`,
+		);
+		deps.err(
+			"warning: the tunnel cannot see inside TLS, so the agent can call the API itself with your token (any endpoint, server-side tools included). Use it only on code and tasks you trust.\n",
+		);
+	} else {
+		deps.out(`run ${id} · cap ${dollars(SPEND_CAP_USD * 1_000_000)}\n`);
+	}
 
 	const controller = new AbortController();
 	let first: number | undefined;
@@ -148,7 +186,7 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 			docker: deps.docker(),
 			git: gitRunner(),
 			files,
-			key,
+			auth,
 			user: deps.user,
 			signal: controller.signal,
 			onEvent: (event) => deps.out(renderEvent(event)),
@@ -158,7 +196,11 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 	}
 	deps.out(`\n${status(record)}`);
 	if (record.detail !== undefined) deps.out(`: ${oneLine(record.detail).slice(0, 200)}`);
-	deps.out(`\nspent ${dollars(record.spent)}`);
+	deps.out(
+		record.auth === "subscription"
+			? "\nsubscription, not metered"
+			: `\nspent ${dollars(record.spent)}`,
+	);
 	const branch = branchText(record);
 	if (branch !== undefined) deps.out(` · branch ${branch}`);
 	deps.out(`\nhull show ${id}\n`);
@@ -166,10 +208,14 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 }
 
 /** On an id clash within one second, draws again. */
-function createNew(home: string, record: (id: string) => RunRecord) {
+function createNew(
+	home: string,
+	secret: SecretMatcher | undefined,
+	record: (id: string) => RunRecord,
+) {
 	for (let attempt = 1; ; attempt++) {
 		try {
-			return createRun(home, record(newRunId()));
+			return createRun(home, record(newRunId()), secret);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt === 3) throw error;
 		}

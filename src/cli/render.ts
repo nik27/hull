@@ -44,7 +44,8 @@ export function renderList(records: readonly RunRecord[]): string {
 		.map((record) => {
 			const task = oneLine(record.task);
 			const cut = task.length > TASK_WIDTH ? `${task.slice(0, TASK_WIDTH - 1)}…` : task;
-			return `${record.id}  ${status(record).padEnd(width)}  ${dollars(record.spent).padStart(6)}  ${cut}\n`;
+			const spend = record.auth === "subscription" ? "—" : dollars(record.spent);
+			return `${record.id}  ${status(record).padEnd(width)}  ${spend.padStart(6)}  ${cut}\n`;
 		})
 		.join("");
 }
@@ -70,7 +71,10 @@ export function renderRun(record: RunRecord): string {
 	lines.push(`model     ${oneLine(record.model)}${effort}`);
 	const branch = branchText(record);
 	if (branch !== undefined) lines.push(`branch    ${branch}`);
-	let spend = `spend     ${dollars(record.spent)} of ${dollars(record.capUsd * 1_000_000)}`;
+	let spend =
+		record.auth === "subscription"
+			? "spend     subscription, not metered"
+			: `spend     ${dollars(record.spent)} of ${dollars(record.capUsd * 1_000_000)}`;
 	if (record.tokens !== undefined) {
 		const { input, output, cacheRead, cacheWrite } = record.tokens;
 		spend += ` · tokens in ${input}, out ${output}, cache read ${cacheRead}, cache write ${cacheWrite}`;

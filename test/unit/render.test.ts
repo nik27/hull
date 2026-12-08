@@ -87,6 +87,12 @@ describe("renderList and renderEvent", () => {
 		expect(renderList([])).toBe("no runs\n");
 	});
 
+	it("shows no dollar spend for a subscription run", () => {
+		const sub = record({ state: "ended", outcome: "delivered", auth: "subscription", capUsd: 0 });
+		expect(renderList([sub])).toMatch(/delivered {2}\s*— {2}add a test/);
+		expect(renderRun(sub)).toContain("\nspend     subscription, not metered\n");
+	});
+
 	it("prints an event on one line", () => {
 		const event = { at: "2026-12-08T10:16:01.000Z", step: "agent", text: `a\nb${HOSTILE}` };
 		expect(renderEvent(event)).toBe("10:16:01  agent   a babcdef31mg\n");
