@@ -33,7 +33,7 @@ process.exitCode = await cli(process.argv.slice(2), {
 	user: { uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000 },
 	github: GITHUB,
 	doctor: () => {
-		const checks = doctor(hostProbes());
+		const checks = doctor(hostProbes(), env.ANTHROPIC_API_KEY);
 		process.stdout.write(render(checks));
 		return checks.every((check) => check.ok) ? 0 : 1;
 	},

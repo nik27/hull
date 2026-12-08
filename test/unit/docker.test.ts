@@ -122,6 +122,49 @@ describe("owners", () => {
 		expect(ownerIsDead(`${process.pid}.000000000000`)).toBe(true);
 		expect(startOf(2 ** 22 + 5)).toBeUndefined();
 	});
+
+	it("takes a process for gone only when kill(pid, 0) says ESRCH", () => {
+		const psFails = () => {
+			throw new Error("fork failed");
+		};
+		const errno = (code: string) => () => {
+			throw Object.assign(new Error(code), { code });
+		};
+		const alive = () => {};
+		expect(startOf(7, psFails, errno("ESRCH"))).toBeUndefined();
+		expect(startOf(7, () => "", errno("ESRCH"))).toBeUndefined();
+		expect(() => startOf(7, psFails, alive)).toThrow("could not be read");
+		expect(() => startOf(7, () => "\n", alive)).toThrow("could not be read");
+		expect(() => startOf(7, psFails, errno("EPERM"))).toThrow("could not be read");
+		expect(startOf(7, () => "Tue Dec  8 10:00:00 2026\n", errno("ESRCH"))).toMatch(
+			/^[0-9a-f]{12}$/,
+		);
+	});
+
+	it("never judges dead an owner whose ps failed on a live or hidden process", () => {
+		const read = (signal: () => void) => (pid: number) =>
+			startOf(
+				pid,
+				() => {
+					throw new Error("ps failed");
+				},
+				signal,
+			);
+		expect(
+			ownerIsDead(
+				"7.aaa",
+				read(() => {}),
+			),
+		).toBe(false);
+		const eperm = () => {
+			throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+		};
+		expect(ownerIsDead("7.aaa", read(eperm))).toBe(false);
+		const esrch = () => {
+			throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+		};
+		expect(ownerIsDead("7.aaa", read(esrch))).toBe(true);
+	});
 });
 
 describe("the daemon", () => {

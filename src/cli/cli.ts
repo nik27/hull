@@ -5,7 +5,7 @@ import { MAX_PART } from "../kernel/brief.ts";
 import { EFFORTS, type Effort, MAX_TURNS } from "../kernel/claude.ts";
 import { checkDelivery, deliverRun, type GitHubAccess, NotDeliverable } from "../kernel/deliver.ts";
 import type { Docker } from "../kernel/docker/docker.ts";
-import { ownerOf, type StartOf } from "../kernel/docker/owner.ts";
+import { ownerIsDead, ownerOf, type StartOf } from "../kernel/docker/owner.ts";
 import { type Git, gitRunner } from "../kernel/git.ts";
 import { DeliveryError, type GitHubSite, githubToken, RETRY } from "../kernel/github.ts";
 import { type SecretMatcher, secretMatcher } from "../kernel/leak.ts";
@@ -28,6 +28,7 @@ import {
 	readEvents,
 	readRecord,
 	settled,
+	sweepScratch,
 } from "../kernel/store.ts";
 import { deliveries, pipelines } from "../modules/index.ts";
 import {
@@ -146,6 +147,12 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 			deps.err("hull run needs ANTHROPIC_API_KEY; it reaches only the run's model proxy\n");
 			return 1;
 		}
+		if (/\s/.test(key)) {
+			deps.err(
+				"hull run: ANTHROPIC_API_KEY holds whitespace, such as a trailing newline; set it without any\n",
+			);
+			return 1;
+		}
 		auth = { kind: "api-key", key };
 	} else if (values.auth === "subscription") {
 		const token = deps.env.CLAUDE_CODE_OAUTH_TOKEN?.trim() ?? "";
@@ -178,6 +185,8 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		}
 	}
 
+	// What a killed run left, before this one starts.
+	sweepScratch(hullHome(deps.env), (owner) => ownerIsDead(owner, deps.startOf));
 	const files = createNew(hullHome(deps.env), secret, (id) => ({
 		id,
 		state: "running",

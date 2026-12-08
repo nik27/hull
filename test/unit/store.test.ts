@@ -1,7 +1,15 @@
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { ownerIsDead, startOf } from "../../src/kernel/docker/owner.ts";
 import { RUN_ID } from "../../src/kernel/docker/spec.ts";
 import { secretMatcher } from "../../src/kernel/leak.ts";
 import {
@@ -11,10 +19,14 @@ import {
 	isRunId,
 	listRuns,
 	newRunId,
+	RUN_FILE,
+	type RunRecord,
 	readEvents,
 	readRecord,
 	runsDir,
+	SCRATCH_DIR,
 	settled,
+	sweepScratch,
 } from "../../src/kernel/store.ts";
 import { record } from "./support/record.ts";
 import { tempDir } from "./support/repo.ts";
@@ -142,5 +154,51 @@ describe("settled", () => {
 	it("leaves an ended run as it is", () => {
 		const ended = record({ state: "ended", outcome: "delivered" });
 		expect(settled(ended, () => undefined)).toEqual(ended);
+	});
+});
+
+describe("sweepScratch", () => {
+	/** A run of `owner` with a scratch directory holding a file. */
+	const plant = (id: string, owner: string, part: Partial<RunRecord> = {}) => {
+		const files = createRun(home(), record({ id, owner, ...part }));
+		files.event("setup", "1 commands");
+		mkdirSync(path.join(files.dir, SCRATCH_DIR, "run", "work"), { recursive: true });
+		writeFileSync(path.join(files.dir, SCRATCH_DIR, "run", "work", "token"), "secret");
+		return files.dir;
+	};
+	const scratchOf = (dir: string) => existsSync(path.join(dir, SCRATCH_DIR));
+
+	it("removes only the scratch of runs whose owner is known dead", () => {
+		const dead = plant("20261208-101500-aa01", "8.aaa");
+		const ended = plant("20261208-101500-aa02", "9.aaa", { state: "ended", outcome: "failed" });
+		const live = plant("20261208-101500-aa03", "7.aaa");
+		const isDead = (owner: string) => owner !== "7.aaa";
+		expect(sweepScratch(home(), isDead).sort()).toEqual([
+			"20261208-101500-aa01",
+			"20261208-101500-aa02",
+		]);
+		expect(scratchOf(dead)).toBe(false);
+		expect(scratchOf(ended)).toBe(false);
+		expect(scratchOf(live)).toBe(true);
+		expect(readRecord(home(), "20261208-101500-aa01")).toMatchObject({ owner: "8.aaa" });
+		expect(readFileSync(path.join(dead, EVENTS_FILE), "utf8")).toContain("1 commands");
+	});
+
+	it("keeps the scratch when ps fails on a live process", () => {
+		const dir = plant("20261208-101500-bb01", `${process.pid}.000000000000`);
+		const psFails = (pid: number) =>
+			startOf(pid, () => {
+				throw new Error("ps failed");
+			});
+		expect(sweepScratch(home(), (owner) => ownerIsDead(owner, psFails))).toEqual([]);
+		expect(scratchOf(dir)).toBe(true);
+	});
+
+	it("keeps an unreadable record's scratch, and passes over a store with nothing to sweep", () => {
+		const dir = plant("20261208-101500-cc01", "8.aaa");
+		writeFileSync(path.join(dir, RUN_FILE), "{");
+		expect(sweepScratch(home(), () => true)).toEqual([]);
+		expect(scratchOf(dir)).toBe(true);
+		expect(sweepScratch(path.join(home(), "none"), () => true)).toEqual([]);
 	});
 });

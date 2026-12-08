@@ -154,6 +154,18 @@ describe("hull run", () => {
 	it.each<[string, string[], Partial<CliDeps["env"]>, RegExp]>([
 		["no key", ["run", "t"], { ANTHROPIC_API_KEY: undefined }, /needs ANTHROPIC_API_KEY/],
 		["a blank key", ["run", "t"], { ANTHROPIC_API_KEY: " " }, /needs ANTHROPIC_API_KEY/],
+		[
+			"a key with a trailing newline",
+			["run", "t"],
+			{ ANTHROPIC_API_KEY: `${KEY}\n` },
+			/ANTHROPIC_API_KEY holds whitespace/,
+		],
+		[
+			"a key with a space inside",
+			["run", "t"],
+			{ ANTHROPIC_API_KEY: "sk-ant-api03 not-a-key" },
+			/ANTHROPIC_API_KEY holds whitespace/,
+		],
 		["an unknown flag", ["run", "t", "--cap", "9"], {}, /Unknown option '--cap'/],
 		["an unknown model", ["run", "t", "--model", "claude-x"], {}, /unknown model; known: claude-/],
 		["an unknown effort", ["run", "t", "--effort", "huge"], {}, /unknown effort; known: low/],
@@ -179,6 +191,31 @@ describe("hull run", () => {
 		expect(err).toMatch(message);
 		expect(tasks).toEqual([]);
 		expect(existsSync(runsDir(home()))).toBe(false);
+	});
+
+	it("sweeps the scratch a killed run left before it starts, and nothing on a usage error", async () => {
+		const plant = (id: string, owner: string) => {
+			const files = createRun(home(), record({ id, owner }));
+			mkdirSync(path.join(files.dir, "scratch", "run"), { recursive: true });
+			return path.join(files.dir, "scratch");
+		};
+		// Process 123 is this one; 999 is gone.
+		const dead = plant("20261208-101500-dd01", "999.abc");
+		const mine = plant("20261208-101500-dd02", "123.abc");
+		expect(await cli(["run", "t", "--model", "claude-x"], ends({}))).toBe(1);
+		expect(existsSync(dead)).toBe(true);
+		let seen: boolean | undefined;
+		const code = await cli(
+			["run", "t"],
+			deps(async () => {
+				seen = existsSync(dead);
+				return { outcome: "delivered", branch: "hull/x" };
+			}),
+		);
+		expect(code).toBe(0);
+		expect(seen).toBe(false);
+		expect(existsSync(mine)).toBe(true);
+		expect(listRuns(home()).map((run) => run.id)).toContain("20261208-101500-dd01");
 	});
 
 	it.each(["SIGINT", "SIGTERM"] as const)(

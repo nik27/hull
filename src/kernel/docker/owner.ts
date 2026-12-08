@@ -1,21 +1,42 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
-/** Start time per `ps`, or `undefined` when gone. */
+/** Start time per `ps`, `undefined` when gone; throws when it can't tell. */
 export type StartOf = (pid: number) => string | undefined;
 
-export const startOf: StartOf = (pid) => {
-	try {
-		const line = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-			encoding: "utf8",
-			env: { PATH: "/bin:/usr/bin", TZ: "UTC", LC_ALL: "C" },
-			stdio: ["ignore", "pipe", "ignore"],
-		}).trim();
-		return line === "" ? undefined : createHash("sha256").update(line).digest("hex").slice(0, 12);
-	} catch {
-		return undefined;
-	}
+/** `ps -o lstart=` for one pid: throws when `ps` fails, `""` when no such process. */
+export type Ps = (pid: number) => string;
+/** `kill(pid, 0)`: throws ESRCH when there is no such process. */
+export type Probe = (pid: number) => void;
+
+const ps: Ps = (pid) =>
+	execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+		encoding: "utf8",
+		env: { PATH: "/bin:/usr/bin", TZ: "UTC", LC_ALL: "C" },
+		stdio: ["ignore", "pipe", "ignore"],
+	});
+
+const probe: Probe = (pid) => {
+	process.kill(pid, 0);
 };
+
+/**
+ * Gone only when `kill(pid, 0)` says ESRCH: `ps` also fails when it can't run or can't see the
+ * process (a fork failure, Linux `hidepid`), and that is not proof.
+ */
+export function startOf(pid: number, read: Ps = ps, signal: Probe = probe): string | undefined {
+	let line = "";
+	try {
+		line = read(pid).trim();
+	} catch {}
+	if (line !== "") return createHash("sha256").update(line).digest("hex").slice(0, 12);
+	try {
+		signal(pid);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ESRCH") return undefined;
+	}
+	throw new Error(`the start of process ${pid} could not be read`);
+}
 
 /** `pid.start`, so a reused pid is told apart. */
 export function ownerOf(pid: number, start: StartOf = startOf): string {
@@ -24,10 +45,15 @@ export function ownerOf(pid: number, start: StartOf = startOf): string {
 	return `${pid}.${started}`;
 }
 
-/** `undefined` when `owner` is not `pid.start`. */
+/** `undefined` when `owner` is not `pid.start`, or its process can't be read. */
 export function ownerAlive(owner: string, start: StartOf = startOf): boolean | undefined {
 	const match = /^([1-9]\d*)\.([0-9a-f]+)$/.exec(owner);
-	return match ? start(Number(match[1])) === match[2] : undefined;
+	if (!match) return undefined;
+	try {
+		return start(Number(match[1])) === match[2];
+	} catch {
+		return undefined;
+	}
 }
 
 /** True only when known gone; an unreadable owner is left alone. */

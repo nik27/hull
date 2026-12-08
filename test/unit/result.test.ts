@@ -92,6 +92,9 @@ describe("makeResult", () => {
 		writeFileSync(path.join(work, "a.txt"), "agent");
 		sh(work, "add", "a.txt");
 		sh(work, "commit", "--quiet", "-m", "agent's own");
+		// Made with no template: the agent makes what it writes.
+		mkdirSync(path.join(work, ".git", "info"), { recursive: true });
+		mkdirSync(path.join(work, ".git", "hooks"), { recursive: true });
 		writeFileSync(path.join(work, ".git", "info", "exclude"), "a.txt\n");
 		sh(work, "config", "core.hooksPath", "/nonexistent");
 		const marker = path.join(dir(), "ran");

@@ -68,13 +68,20 @@ export function betasAllowed(headers: IncomingHttpHeaders): boolean {
 	return all.map((b) => b.trim().toLowerCase()).every((b) => b === "" || BETAS.has(b));
 }
 
-const FORWARDED = new Set(["content-type", "accept", "user-agent"]);
+/** The only `anthropic-*` headers Claude Code needs; `anthropic-beta` is checked by `betasAllowed`. */
+const FORWARDED = new Set([
+	"content-type",
+	"accept",
+	"user-agent",
+	"anthropic-version",
+	"anthropic-beta",
+]);
 
-/** Never a credential or a cookie. */
+/** An allowlist: never a credential, a cookie or an `anthropic-*` header it does not name. */
 export function forwardedHeaders(headers: IncomingHttpHeaders): Record<string, string> {
 	const out: Record<string, string> = {};
 	for (const [name, value] of Object.entries(headers)) {
-		if (value === undefined || !(name.startsWith("anthropic-") || FORWARDED.has(name))) continue;
+		if (value === undefined || !FORWARDED.has(name)) continue;
 		out[name] = Array.isArray(value) ? value.join(", ") : value;
 	}
 	return out;
