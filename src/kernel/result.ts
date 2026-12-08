@@ -1,7 +1,7 @@
 import { constants, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { access, lstat, opendir } from "node:fs/promises";
 import path from "node:path";
-import { type Git, type GitCall, must, mustBytes, records } from "./git.ts";
+import { type Git, type GitCall, GitLimitError, must, mustBytes, records } from "./git.ts";
 import type { Snapshot } from "./snapshot.ts";
 import { cleanText } from "./text.ts";
 import {
@@ -227,4 +227,20 @@ export async function changedPaths(git: Git, input: Input, commit: string): Prom
 	const args = ["diff-tree", "-r", "-z", "--name-only", "--no-renames", input.commit, commit];
 	const listing = await mustBytes(git, args, { gitDir: input.hostGit });
 	return records(listing).map(pathOf);
+}
+
+/** Read at most; the reviewer's brief keeps less. */
+const MAX_PATCH_READ = 1024 * 1024;
+
+/** Base to `commit`, as text. Untrusted. Over the read cap, a line saying so. */
+export async function patchOf(git: Git, input: Input, commit: string): Promise<string> {
+	const args = ["diff-tree", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+	args.push(input.commit, commit);
+	try {
+		const bytes = await mustBytes(git, args, { gitDir: input.hostGit, maxBytes: MAX_PATCH_READ });
+		return bytes.toString("utf8");
+	} catch (error) {
+		if (!(error instanceof GitLimitError && error.limit === "output")) throw error;
+		return `[the patch is over ${MAX_PATCH_READ} bytes: read the changed paths in /workspace]`;
+	}
 }

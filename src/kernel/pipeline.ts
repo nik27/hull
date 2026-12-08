@@ -1,15 +1,38 @@
 import type { Effort } from "./claude.ts";
 import type { Decision } from "./outcome.ts";
 import type { Report } from "./report.ts";
+import type { Finding } from "./review.ts";
 import type { CommandFailed } from "./store.ts";
 
 /** What a pipeline asks of one agent call. */
 export interface AgentCall {
 	/** The last verify failure, fenced into the brief for the agent to fix. */
 	readonly feedback?: CommandFailed;
+	/** A review's blocking findings, fenced into the brief for the agent to fix. */
+	readonly findings?: readonly Finding[];
 	readonly model?: string;
 	readonly effort?: Effort;
 }
+
+export interface ReviewCall {
+	readonly model?: string;
+	readonly effort?: Effort;
+}
+
+/**
+ * `findings`: blocking first, and blocking only on a path the change touches. `none`: the reviewer
+ * left no valid review. `ended`: the kernel ended the run.
+ */
+export type ReviewResult =
+	| {
+			readonly kind: "findings";
+			readonly commit: string;
+			/** Untrusted. */
+			readonly findings: readonly Finding[];
+			readonly blocking: readonly Finding[];
+	  }
+	| { readonly kind: "none"; readonly commit: string; readonly why: string }
+	| { readonly kind: "ended"; readonly ending: Decision };
 
 /**
  * `commit`: a result commit now at the head of `hull/<id>`, not verified. `unchanged`: the agent
@@ -41,6 +64,8 @@ export interface RunContext {
 	agent(call?: AgentCall): Promise<AgentResult>;
 	/** The repo's verify commands on the branch head. */
 	check(): Promise<CheckResult>;
+	/** A read-only reviewer on the branch head, which must have passed the last check. */
+	review(call?: ReviewCall): Promise<ReviewResult>;
 	/** Micro-dollars spent so far; 0 in subscription mode. */
 	spend(): number;
 	event(step: string, text: string): void;

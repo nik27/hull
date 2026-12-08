@@ -11,6 +11,32 @@ const prompt = Buffer.concat(chunks).toString("utf8");
 const line = prompt.split("\n").find((l) => l.startsWith("FAKE:"));
 const script = line ? JSON.parse(line.slice(5)) : {};
 
+const event = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+const success = () =>
+	event({
+		type: "result",
+		subtype: "success",
+		is_error: false,
+		terminal_reason: "completed",
+		num_turns: 1,
+		result: "fake done",
+		total_cost_usd: 0,
+	});
+
+// As the reviewer: `review.write` lands in a workspace that is thrown away; `review.findings` (or
+// `review.raw`, as written) is the review. No review given means a clean one.
+if (/<<<HULL-[0-9a-f]+ BEGIN patch>>>/.test(prompt)) {
+	const review = script.review ?? {};
+	for (const [file, text] of Object.entries(review.write ?? {})) writeFileSync(file, text);
+	if (review.raw !== null) {
+		const text = review.raw ?? JSON.stringify({ findings: review.findings ?? [] });
+		writeFileSync("/hull/out/review.json", text);
+	}
+	event({ type: "system", subtype: "init", session_id: "fake" });
+	success();
+	process.exit(0);
+}
+
 const reaches = (host, port) =>
 	new Promise((resolve) => {
 		const socket = connect({ host, port, timeout: 2000 });
@@ -52,6 +78,15 @@ if (failure && script.retry) {
 	if (script.retry.feedbackTo) writeFileSync(script.retry.feedbackTo, failure[1]);
 	Object.assign(script, { write: script.retry.write ?? {} });
 }
+// A fix round's brief holds the review's findings; `fix` is what the fake does then.
+const finding = /<<<HULL-[0-9a-f]+ BEGIN finding 1>>>\n([\s\S]*?)\n<<<HULL-/.exec(prompt);
+if (finding && script.fix) {
+	if (script.fix.findingTo) writeFileSync(script.fix.findingTo, finding[1]);
+	Object.assign(script, {
+		write: script.fix.write ?? {},
+		report: script.fix.report ?? script.report,
+	});
+}
 for (const [file, text] of Object.entries(script.write ?? {})) {
 	mkdirSync(path.dirname(file), { recursive: true });
 	writeFileSync(file, text);
@@ -62,7 +97,6 @@ if (script.report !== undefined) {
 }
 if (script.sleep) await new Promise((resolve) => setTimeout(resolve, script.sleep * 1000));
 
-const event = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 event({ type: "system", subtype: "init", session_id: "fake" });
 event(
 	script.apiError

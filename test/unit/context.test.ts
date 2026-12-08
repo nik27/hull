@@ -1,8 +1,15 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { type ContextOptions, createContext, spendLedger } from "../../src/kernel/context.ts";
+import {
+	agentFacts,
+	type ContextOptions,
+	createContext,
+	reviewReserve,
+	spendLedger,
+} from "../../src/kernel/context.ts";
 import type { Docker } from "../../src/kernel/docker/docker.ts";
 import type { Git } from "../../src/kernel/git.ts";
+import { decide } from "../../src/kernel/outcome.ts";
 import { RunEnded } from "../../src/kernel/pipeline.ts";
 import type { UsageLine } from "../../src/kernel/proxy/server.ts";
 import { createRun } from "../../src/kernel/store.ts";
@@ -74,6 +81,55 @@ describe("createContext", () => {
 		const { ctx } = context({});
 		await expect(ctx.check()).rejects.toThrow(/no result commit/);
 	});
+
+	it("keeps the reviewer's reserve from the agent: spend_cap with only the reserve left", async () => {
+		const { ctx, state } = context({ capUsd: 5, spent: 4_000_000 });
+		await expect(ctx.agent()).resolves.toEqual({
+			kind: "ended",
+			ending: { outcome: "needs_you", reason: "spend_cap" },
+		});
+		expect(state().ended).toMatchObject({ reason: "spend_cap" });
+	});
+
+	it("reviews only a head that passed the last check", async () => {
+		const { ctx } = context({});
+		await expect(ctx.review()).rejects.toThrow(/passed the last check/);
+	});
+
+	it("refuses review() after the kernel ended the run", async () => {
+		const { ctx } = context({ capUsd: 0 });
+		await ctx.agent();
+		await expect(ctx.review()).rejects.toThrow(RunEnded);
+	});
+
+	it("restores nothing when no commit was verified", async () => {
+		const { restore } = context({});
+		await expect(restore()).resolves.toBeUndefined();
+	});
+});
+
+describe("agentFacts", () => {
+	const ran = (code: number) => ({
+		exit: { timedOut: false, code },
+		stream: { result: code === 0 ? ("ok" as const) : ("error" as const) },
+		report: { status: "done" as const },
+	});
+
+	it("takes an agent stopped at its lowered cap as spend_cap, not a failure", () => {
+		// Cap $5, $4 spent: the agent, keeping the $1 reserve, has reached its cap.
+		const ledger = spendLedger(5_000_000, 4_000_000);
+		const stopped = agentFacts(ran(1), { auth: "api-key", ledger, reserve: 1_000_000 });
+		expect(stopped).toMatchObject({ spendCapped: true, agent: "failed" });
+		expect(decide(stopped)).toEqual({ outcome: "needs_you", reason: "spend_cap" });
+	});
+
+	it("is not capped once the reserve is released, nor in subscription mode", () => {
+		const ledger = spendLedger(5_000_000, 4_000_000);
+		const after = agentFacts(ran(1), { auth: "api-key", ledger, reserve: 0 });
+		expect(decide(after)).toEqual({ outcome: "failed", reason: "agent_failed" });
+		const subscription = agentFacts(ran(0), { auth: "subscription", ledger, reserve: 1_000_000 });
+		expect(subscription).toMatchObject({ spendCapped: false, agent: "ok" });
+	});
 });
 
 describe("spendLedger", () => {
@@ -99,6 +155,25 @@ describe("spendLedger", () => {
 		expect(ledger.left()).toBe(0);
 		expect(ledger.capped()).toBe(true);
 		expect(ledger.tokens()).toEqual({ input: 15, output: 5, cacheRead: 2, cacheWrite: 4 });
+	});
+
+	it("leaves a reserve out of what a call may spend", () => {
+		const ledger = spendLedger(5_000_000, 3_500_000);
+		expect(ledger.left(1_000_000)).toBe(500_000);
+		expect(ledger.capped(1_000_000)).toBe(false);
+		ledger.add(call(600_000, []));
+		expect(ledger.left(1_000_000)).toBe(0);
+		// The agent stopped at its lowered cap is capped; the reviewer may still spend.
+		expect(ledger.capped(1_000_000)).toBe(true);
+		expect(ledger.capped()).toBe(false);
+		expect(ledger.left()).toBe(900_000);
+	});
+
+	it("reserves $1 for the reviewer, or a fifth of a smaller cap", () => {
+		expect(reviewReserve(5_000_000)).toBe(1_000_000);
+		expect(reviewReserve(20_000_000)).toBe(1_000_000);
+		expect(reviewReserve(1_000_000)).toBe(200_000);
+		expect(reviewReserve(0)).toBe(0);
 	});
 
 	it("starts from what the record has spent", () => {

@@ -13,6 +13,7 @@ import { ownerAlive, startOf as psStartOf, type StartOf } from "./docker/owner.t
 import type { RunId } from "./docker/spec.ts";
 import type { SecretMatcher } from "./leak.ts";
 import type { Report } from "./report.ts";
+import type { Finding } from "./review.ts";
 
 export type Outcome = "delivered" | "needs_you" | "failed" | "stopped";
 
@@ -28,7 +29,11 @@ export type NeedsYou =
 	/** A pipeline said delivered for a commit no check passed. */
 	| "unverified"
 	/** Subscription mode: the plan's usage limit (a 429). */
-	| "usage_limit";
+	| "usage_limit"
+	/** Blocking review findings the fix round did not settle. */
+	| "review_blocking"
+	/** The reviewer left no valid review. */
+	| "review_failed";
 
 export type Failure =
 	| "input_refused"
@@ -97,6 +102,8 @@ export interface RunRecord {
 	readonly changed?: readonly string[];
 	readonly changedMore?: number;
 	readonly failed?: CommandFailed;
+	/** The last review, blocking findings first. */
+	readonly review?: { readonly commit: string; readonly findings: readonly Finding[] };
 }
 
 /** `text` may hold untrusted parts. */

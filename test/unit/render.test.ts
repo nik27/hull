@@ -68,6 +68,29 @@ describe("renderRun", () => {
 		expect(text.match(/^outcome/gm)).toHaveLength(1);
 	});
 
+	it("shows the review's findings, blocking first, set apart", () => {
+		const reviewed = renderRun({
+			...ended,
+			review: {
+				commit: "0123456789abcdef",
+				findings: [
+					{
+						severity: "blocking",
+						title: `off by one${HOSTILE}`,
+						detail: "loop",
+						path: "a.ts",
+						line: 3,
+					},
+					{ severity: "non_blocking", title: "naming", detail: "n" },
+				],
+			},
+		});
+		expect(reviewed).toContain("review    2 findings, 1 blocking, on 0123456789ab\n");
+		expect(reviewed).toContain("  blocking a.ts:3\n    │ off by oneabcdef31mg\n    │ loop\n");
+		expect(reviewed).toContain("  note\n    │ naming\n    │ n\n");
+		expect(reviewed).not.toMatch(UNSAFE);
+	});
+
 	it("marks only a delivered branch as verified", () => {
 		const { reason: _, ...rest } = ended;
 		const delivered = renderRun({ ...rest, outcome: "delivered" });

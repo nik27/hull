@@ -3,6 +3,8 @@ import { count } from "./proxy/meter.ts";
 
 /** No subagents, skills or web access. */
 export const AGENT_TOOLS = ["Bash", "Edit", "Read", "Write"] as const;
+/** The reviewer may run commands, but nothing it changes is kept. */
+export const REVIEW_TOOLS = ["Bash", "Read"] as const;
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 

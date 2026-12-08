@@ -8,12 +8,14 @@ import {
 	type CheckResult,
 	type Delivery,
 	type KernelState,
+	type ReviewResult,
 	type RunContext,
 	RunEnded,
 	runPipeline,
 	settle,
 } from "../../src/kernel/pipeline.ts";
 import type { Report } from "../../src/kernel/report.ts";
+import type { Finding } from "../../src/kernel/review.ts";
 import type { CommandFailed } from "../../src/kernel/store.ts";
 import { defaultPipeline, sameFailure } from "../../src/modules/default.ts";
 
@@ -99,10 +101,21 @@ const failure = (stdoutTail: string): CommandFailed => ({
 });
 const DONE: Report = { status: "done", summary: "", assumptions: [] };
 
-/** Plays `results` to `agent()`, and `checks` to `check()`; records what each call got. */
-function fakeContext(results: AgentResult[], checks: CheckResult[]) {
+const CLEAN = (commit: string): ReviewResult => ({
+	kind: "findings",
+	commit,
+	findings: [],
+	blocking: [],
+});
+
+/**
+ * Plays `results` to `agent()`, `checks` to `check()` and `reviews` to `review()` (a clean review
+ * when none is given); records what each call got.
+ */
+function fakeContext(results: AgentResult[], checks: CheckResult[], reviews?: ReviewResult[]) {
 	const calls: AgentCall[] = [];
 	let checked = 0;
+	let reviewed = 0;
 	const ctx: RunContext = {
 		task: "t",
 		signal: new AbortController().signal,
@@ -119,8 +132,14 @@ function fakeContext(results: AgentResult[], checks: CheckResult[]) {
 			if (next === undefined) throw new Error("no more checks");
 			return next;
 		},
+		async review() {
+			const next = reviews === undefined ? CLEAN("c") : reviews[reviewed];
+			reviewed++;
+			if (next === undefined) throw new Error("no more reviews");
+			return next;
+		},
 	};
-	return { ctx, calls, checks: () => checked };
+	return { ctx, calls, checks: () => checked, reviews: () => reviewed };
 }
 
 const commit = (n: number, report: Report = DONE): AgentResult => ({
@@ -191,6 +210,110 @@ describe("defaultPipeline", () => {
 		expect(fake.calls).toHaveLength(1);
 		const green = fakeContext([commit(1, partial)], [{ passed: true, commit: "c1" }]);
 		await expect(defaultPipeline(green.ctx)).resolves.toMatchObject({ reason: "report_blocked" });
+	});
+});
+
+const finding = (severity: Finding["severity"], path = "a"): Finding => ({
+	severity,
+	title: `${severity} on ${path}`,
+	detail: "d",
+	path,
+});
+const reviewOf = (...findings: Finding[]): ReviewResult => ({
+	kind: "findings",
+	commit: "c1",
+	findings,
+	blocking: findings.filter((one) => one.severity === "blocking"),
+});
+const GREEN = (n: number): CheckResult => ({ passed: true, commit: `c${n}` });
+
+describe("defaultPipeline's review", () => {
+	it("reviews a verified head once, and delivers when nothing blocks", async () => {
+		const fake = fakeContext([commit(1)], [GREEN(1)], [reviewOf(finding("non_blocking"))]);
+		await expect(defaultPipeline(fake.ctx)).resolves.toEqual({ outcome: "delivered" });
+		expect(fake.reviews()).toBe(1);
+		expect(fake.calls).toHaveLength(1);
+	});
+
+	it("reviews nothing that did not verify, or whose report did not finish", async () => {
+		const red4 = fakeContext(
+			[1, 2, 3, 4].map((n) => commit(n)),
+			[1, 2, 3, 4].map((n) => red(n)),
+		);
+		await defaultPipeline(red4.ctx);
+		const partial = fakeContext([commit(1, { ...DONE, status: "partial" })], [GREEN(1)]);
+		await defaultPipeline(partial.ctx);
+		expect(red4.reviews() + partial.reviews()).toBe(0);
+	});
+
+	it("gives blocking findings exactly one fix round, then verifies and delivers", async () => {
+		const blocking = finding("blocking");
+		const fake = fakeContext(
+			[commit(1), commit(2)],
+			[GREEN(1), GREEN(2)],
+			[reviewOf(blocking, finding("non_blocking"))],
+		);
+		await expect(defaultPipeline(fake.ctx)).resolves.toEqual({ outcome: "delivered" });
+		expect(fake.calls).toEqual([{}, { findings: [blocking] }]);
+		expect(fake.checks()).toBe(2);
+		expect(fake.reviews()).toBe(1);
+	});
+
+	it("ends review_blocking when the fix round is red or changes nothing", async () => {
+		const red2 = fakeContext(
+			[commit(1), commit(2)],
+			[GREEN(1), red(2)],
+			[reviewOf(finding("blocking"))],
+		);
+		await expect(defaultPipeline(red2.ctx)).resolves.toEqual({
+			outcome: "needs_you",
+			reason: "review_blocking",
+			detail: "verify failed after the fix round; 1 blocking findings",
+		});
+		expect(red2.calls).toHaveLength(2);
+		const same = fakeContext(
+			[commit(1), { kind: "unchanged", report: DONE }],
+			[GREEN(1)],
+			[reviewOf(finding("blocking"))],
+		);
+		await expect(defaultPipeline(same.ctx)).resolves.toMatchObject({ reason: "review_blocking" });
+		expect(same.checks()).toBe(1);
+	});
+
+	it("takes a blocked report after the fix round over its green verify", async () => {
+		const fake = fakeContext(
+			[commit(1), commit(2, { ...DONE, status: "blocked" })],
+			[GREEN(1), GREEN(2)],
+			[reviewOf(finding("blocking"))],
+		);
+		await expect(defaultPipeline(fake.ctx)).resolves.toMatchObject({ reason: "report_blocked" });
+	});
+
+	it("ends review_failed with no valid review, and returns a kernel ending", async () => {
+		const none = fakeContext(
+			[commit(1)],
+			[GREEN(1)],
+			[{ kind: "none", commit: "c1", why: "the reviewer wrote no review" }],
+		);
+		await expect(defaultPipeline(none.ctx)).resolves.toEqual({
+			outcome: "needs_you",
+			reason: "review_failed",
+			detail: "the reviewer wrote no review",
+		});
+		const ending: Decision = { outcome: "needs_you", reason: "spend_cap" };
+		const ended = fakeContext([commit(1)], [GREEN(1)], [{ kind: "ended", ending }]);
+		await expect(defaultPipeline(ended.ctx)).resolves.toEqual(ending);
+		expect(ended.calls).toHaveLength(1);
+	});
+
+	it("makes at most six agent calls: four attempts, the review and one fix", async () => {
+		const fake = fakeContext(
+			[1, 2, 3, 4, 5].map((n) => commit(n)),
+			[red(1), red(2), red(3), GREEN(4), red(5)],
+			[reviewOf(finding("blocking"))],
+		);
+		await expect(defaultPipeline(fake.ctx)).resolves.toMatchObject({ reason: "review_blocking" });
+		expect(fake.calls.length + fake.reviews()).toBe(6);
 	});
 });
 

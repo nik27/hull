@@ -192,7 +192,7 @@ async function steps(
 		};
 	}
 
-	const { ctx, state } = createContext({
+	const { ctx, state, restore } = createContext({
 		docker,
 		git,
 		files,
@@ -207,12 +207,15 @@ async function steps(
 		say,
 		stopped,
 	});
-	const settled = await runPipeline(
-		ctx,
-		options.pipeline ?? defaultPipeline,
-		state,
-		options.delivery,
-	);
+	let settled: Decision | undefined;
+	try {
+		settled = await runPipeline(ctx, options.pipeline ?? defaultPipeline, state, options.delivery);
+	} finally {
+		// A run that verified a commit never ends on an unverified one.
+		if (settled === undefined) await restore().catch(() => {});
+		else if (settled.outcome !== "delivered") await restore();
+	}
 	const { failed } = state();
-	return settled.reason === "verify_red" && failed !== undefined ? { ...settled, failed } : settled;
+	const red = settled.reason === "verify_red" || settled.reason === "review_blocking";
+	return red && failed !== undefined ? { ...settled, failed } : settled;
 }

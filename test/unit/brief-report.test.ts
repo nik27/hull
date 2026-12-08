@@ -2,7 +2,13 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { BoundaryInContent, brief, repoInstructions } from "../../src/kernel/brief.ts";
+import {
+	BoundaryInContent,
+	brief,
+	MAX_FINDINGS_TEXT,
+	repoInstructions,
+	reviewBrief,
+} from "../../src/kernel/brief.ts";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { parseReport, readReport } from "../../src/kernel/report.ts";
 import { cleanText, headBytes } from "../../src/kernel/text.ts";
@@ -92,6 +98,58 @@ describe("brief", () => {
 
 	it("takes a new boundary each time", () => {
 		expect(brief(base)).not.toBe(brief(base));
+	});
+});
+
+describe("brief with review findings", () => {
+	const finding = (n: number, detail = "d") => ({
+		severity: "blocking" as const,
+		title: `t${n}‮`,
+		detail,
+		path: "a.ts",
+		line: n,
+	});
+
+	it("fences each finding in a block of its own, cleaned", () => {
+		const text = brief({ ...base, findings: [finding(1), finding(2)] }, RANDOM);
+		expect(text).toContain("## A reviewer found problems in your last attempt");
+		expect(text).toContain(
+			`<<<HULL-${ID} BEGIN finding 1>>>\ntitle: t1\npath: a.ts:1\ndetail: d\n<<<HULL-${ID} END finding 1>>>`,
+		);
+		expect(text).toContain(`<<<HULL-${ID} BEGIN finding 2>>>`);
+		expect(brief(base, RANDOM)).not.toContain("A reviewer found");
+	});
+
+	it("shows findings up to 16 KiB in all, and counts the rest", () => {
+		const big = Array.from({ length: 20 }, (_, n) => finding(n, "x".repeat(1500)));
+		const text = brief({ ...base, findings: big }, RANDOM);
+		const shown = text.match(/BEGIN finding \d+>>>/g) ?? [];
+		expect(shown.length).toBeLessThan(20);
+		expect(text).toContain(`[${20 - shown.length} more findings not shown]`);
+		const blocks = text.slice(text.indexOf(`<<<HULL-${ID} BEGIN finding 1`));
+		expect(Buffer.byteLength(blocks)).toBeLessThan(MAX_FINDINGS_TEXT + 100);
+	});
+
+	it("refuses a finding that holds the boundary", () => {
+		expect(() => brief({ ...base, findings: [finding(1, ID)] }, RANDOM)).toThrow(BoundaryInContent);
+	});
+});
+
+describe("reviewBrief", () => {
+	const input = { task: "add a test", instructions: [], changed: ["a.ts", "b.ts"], patch: "+x\n" };
+
+	it("fences the task, the changed paths and the patch, and asks for review.json", () => {
+		const text = reviewBrief(input, RANDOM);
+		expect(text).toContain(`<<<HULL-${ID} BEGIN task>>>\nadd a test\n<<<HULL-${ID} END task>>>`);
+		expect(text).toContain(`<<<HULL-${ID} BEGIN changed paths>>>\na.ts\nb.ts\n<<<HULL-${ID} END`);
+		expect(text).toContain(`<<<HULL-${ID} BEGIN patch>>>\n+x\n\n<<<HULL-${ID} END patch>>>`);
+		expect(text).toContain("/hull/out/review.json");
+		expect(text).toContain("thrown away");
+	});
+
+	it("cuts the patch at 64 KiB, not 32", () => {
+		const text = reviewBrief({ ...input, patch: "x".repeat(70_000) }, RANDOM);
+		expect(text).toContain("[cut at 65536 of 70000 bytes]");
 	});
 });
 

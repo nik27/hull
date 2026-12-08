@@ -226,8 +226,11 @@ describe("runTask", () => {
 			"branch",
 			"checks",
 			"verify",
+			"review",
+			"review",
 			"end",
 		]);
+		expect(record.review).toEqual({ commit: record.commit, findings: [] });
 		leftNothing(record, files.dir);
 	});
 
@@ -256,7 +259,16 @@ describe("runTask", () => {
 		expect(feedback).toContain("exited 1");
 		expect(feedback).toContain("checking");
 		const attempt = ["agent", "result", "branch", "checks", "verify"];
-		expect(steps).toEqual(["input", "image", "setup", ...attempt, ...attempt, "end"]);
+		expect(steps).toEqual([
+			"input",
+			"image",
+			"setup",
+			...attempt,
+			...attempt,
+			"review",
+			"review",
+			"end",
+		]);
 		leftNothing(record, files.dir);
 	});
 
@@ -301,6 +313,113 @@ describe("runTask", () => {
 		expect(record).toMatchObject({ outcome: "failed", reason: "error" });
 		expect(record.detail).toMatch(/at most 6 agent calls/);
 		expect(steps.filter((step) => step === "agent")).toHaveLength(6);
+	});
+
+	it("keeps nothing the reviewer changes: no commit, no branch move", async () => {
+		const finding = { severity: "non_blocking", title: "name", detail: "b could say more" };
+		const { record, source, files, steps } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				review: { write: { "b.txt": "reviewer\n", "r.txt": "r\n" }, findings: [finding] },
+			},
+		});
+		expect(record).toMatchObject({ outcome: "delivered", changed: ["b.txt"] });
+		expect(record.review).toEqual({ commit: record.commit, findings: [finding] });
+		const branch = branchOf(record);
+		expect(sh(source, "rev-parse", branch)).toBe(record.commit);
+		expect(sh(source, "rev-parse", `${branch}^`)).toBe(record.base);
+		expect(sh(source, "show", `${branch}:b.txt`)).toBe("b");
+		expect(steps.filter((step) => step === "agent")).toHaveLength(1);
+		leftNothing(record, files.dir);
+	});
+
+	it("gives a blocking finding on a touched path one fix round, then delivers", async () => {
+		const finding = { severity: "blocking", title: "b is empty", detail: "add c", path: "./b.txt" };
+		const { record, source, files, steps } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				review: { findings: [finding] },
+				fix: { write: { "c.txt": "c\n" }, findingTo: "finding.txt" },
+			},
+		});
+		expect(record).toMatchObject({
+			outcome: "delivered",
+			changed: ["b.txt", "c.txt", "finding.txt"],
+		});
+		const branch = branchOf(record);
+		expect(sh(source, "rev-parse", branch)).toBe(record.commit);
+		expect(sh(source, "rev-parse", `${branch}^`)).toBe(record.review?.commit);
+		expect(sh(source, "show", `${branch}:finding.txt`)).toBe(
+			"title: b is empty\npath: ./b.txt\ndetail: add c",
+		);
+		expect(steps.filter((step) => step === "agent")).toHaveLength(2);
+		expect(steps.filter((step) => step === "verify")).toHaveLength(2);
+		leftNothing(record, files.dir);
+	});
+
+	it("ignores a blocking finding on a path the change did not touch", async () => {
+		const finding = { severity: "blocking", title: "old bug", detail: "a", path: "a.txt" };
+		const { record, steps } = await runCase({
+			script: { write: { "b.txt": "b\n" }, review: { findings: [finding] }, fix: { write: {} } },
+		});
+		expect(record).toMatchObject({ outcome: "delivered", changed: ["b.txt"] });
+		expect(record.review?.findings).toEqual([{ ...finding, severity: "non_blocking" }]);
+		expect(steps.filter((step) => step === "agent")).toHaveLength(1);
+	});
+
+	it("puts the branch back on the reviewed commit when the fix round is red", async () => {
+		const finding = { severity: "blocking", title: "wrong", detail: "d", path: "b.txt" };
+		const { record, source, files } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				review: { findings: [finding] },
+				fix: { write: { "broken.txt": "x\n" } },
+			},
+			verify: ["test -f b.txt", "test ! -f broken.txt"],
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "review_blocking",
+			detail: "verify failed after the fix round; 1 blocking findings",
+			branch: branchOf(record),
+			changed: ["b.txt"],
+			failed: { step: "verify", command: "test ! -f broken.txt", code: 1 },
+		});
+		const reviewed = record.review?.commit;
+		expect(record.commit).toBe(reviewed);
+		expect(sh(source, "rev-parse", branchOf(record))).toBe(reviewed);
+		leftNothing(record, files.dir);
+	});
+
+	it("keeps the reviewed commit's report when the fix round changes nothing", async () => {
+		const finding = { severity: "blocking", title: "wrong", detail: "d", path: "b.txt" };
+		const { record, source } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				report: '{"status":"done","summary":"made b"}',
+				review: { findings: [finding] },
+				fix: { write: {}, report: '{"status":"done","summary":"nothing to fix"}' },
+			},
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "review_blocking",
+			detail: "the fix round changed nothing; 1 blocking findings",
+			report: { summary: "made b" },
+		});
+		expect(sh(source, "rev-parse", branchOf(record))).toBe(record.commit);
+	});
+
+	it("ends review_failed when the reviewer writes no valid review", async () => {
+		const { record, source } = await runCase({
+			script: { write: { "b.txt": "b\n" }, review: { raw: '{"findings":"none"}' } },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "review_failed",
+			detail: "the review was invalid",
+		});
+		expect(sh(source, "rev-parse", branchOf(record))).toBe(record.commit);
 	});
 
 	it("leaves an unverified branch when verify is red", async () => {
