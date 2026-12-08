@@ -83,6 +83,10 @@ export interface RunRecord {
 	readonly endedAt?: string;
 	/** Untrusted. */
 	readonly task: string;
+	/** From `--context`; fenced into every brief as quoted material. Untrusted. */
+	readonly context?: string;
+	/** Absent for the default. */
+	readonly pipeline?: string;
 	readonly repo: string;
 	readonly ref: string;
 	readonly base?: string;

@@ -1,5 +1,7 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import path from "node:path";
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
+import { MAX_PART } from "../kernel/brief.ts";
 import { EFFORTS, type Effort, MAX_TURNS } from "../kernel/claude.ts";
 import { checkDelivery, deliverRun, type GitHubAccess, NotDeliverable } from "../kernel/deliver.ts";
 import type { Docker } from "../kernel/docker/docker.ts";
@@ -8,7 +10,7 @@ import { type Git, gitRunner } from "../kernel/git.ts";
 import { DeliveryError, type GitHubSite, githubToken, RETRY } from "../kernel/github.ts";
 import { type SecretMatcher, secretMatcher } from "../kernel/leak.ts";
 import { exitCode } from "../kernel/outcome.ts";
-import type { Delivery } from "../kernel/pipeline.ts";
+import type { Delivery, Pipeline } from "../kernel/pipeline.ts";
 import { PRICES } from "../kernel/proxy/prices.ts";
 import {
 	DEFAULT_MODEL,
@@ -27,7 +29,7 @@ import {
 	readRecord,
 	settled,
 } from "../kernel/store.ts";
-import { deliveries } from "../modules/index.ts";
+import { deliveries, pipelines } from "../modules/index.ts";
 import {
 	branchText,
 	dollars,
@@ -40,13 +42,16 @@ import {
 
 export const USAGE = `usage:
   hull run "<task>" [--repo <path>] [--ref <ref>] [--model <id>] [--effort <level>]
-           [--auth api-key|subscription] [--deliver branch|github] [--base <branch>]
+           [--auth api-key|subscription] [--pipeline <name>] [--context <file>]
+           [--deliver branch|github] [--base <branch>]
   hull deliver <id> [--base <branch>]
   hull ls
   hull show <id> [--follow]
   hull stop <id>
   hull doctor
 `;
+
+const DEFAULT_PIPELINE = "default";
 
 const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const;
 /**
@@ -106,8 +111,11 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		auth: { type: "string", default: "api-key" },
 		deliver: { type: "string", default: "branch" },
 		base: { type: "string" },
+		pipeline: { type: "string", default: DEFAULT_PIPELINE },
+		context: { type: "string" },
 	});
 	const task = one(positionals, "task, in quotes");
+	const pipeline = pipelineNamed(values.pipeline);
 	const delivery = deliveryNamed(values.deliver);
 	if (values.base !== undefined && delivery.pullRequest === undefined) {
 		throw new UsageError("--base is for a delivery that opens a pull request");
@@ -119,6 +127,16 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 	}
 	if (effort !== undefined && !EFFORTS.includes(effort as Effort)) {
 		throw new UsageError(`unknown effort; known: ${EFFORTS.join(", ")}`);
+	}
+	let context: string | undefined;
+	if (values.context !== undefined) {
+		try {
+			context = readContext(path.resolve(deps.cwd, values.context));
+		} catch (error) {
+			if (!(error instanceof ContextRefused)) throw error;
+			deps.err(`hull run --context: ${error.message}\n`);
+			return 1;
+		}
 	}
 	let auth: RunAuth;
 	let secret: SecretMatcher | undefined;
@@ -166,6 +184,8 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		owner: ownerOf(deps.pid, deps.startOf),
 		startedAt: new Date().toISOString(),
 		task,
+		...(context !== undefined && { context }),
+		...(values.pipeline !== DEFAULT_PIPELINE && { pipeline: values.pipeline }),
 		repo,
 		ref: values.ref,
 		model,
@@ -216,6 +236,7 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 			files,
 			auth,
 			user: deps.user,
+			pipeline,
 			signal: controller.signal,
 			onEvent: (event) => deps.out(renderEvent(event)),
 		});
@@ -241,6 +262,49 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		secrets,
 		...(base !== undefined && { base }),
 	});
+}
+
+function pipelineNamed(name: string): Pipeline {
+	const pipeline = Object.hasOwn(pipelines, name) ? pipelines[name] : undefined;
+	if (pipeline === undefined) {
+		throw new UsageError(`unknown pipeline; known: ${Object.keys(pipelines).join(", ")}`);
+	}
+	return pipeline;
+}
+
+class ContextRefused extends Error {}
+
+/**
+ * A regular UTF-8 file of at most 32 KiB, not blank. Opened without blocking, so a FIFO is refused
+ * rather than waited on.
+ */
+function readContext(file: string): string {
+	let fd: number;
+	try {
+		fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code ?? "unreadable";
+		throw new ContextRefused(`cannot open ${oneLine(file)} (${code})`);
+	}
+	try {
+		if (!fstatSync(fd).isFile()) throw new ContextRefused("not a regular file");
+		const bytes = Buffer.alloc(MAX_PART + 1);
+		let size = 0;
+		for (let read = 1; read > 0 && size < bytes.length; size += read) {
+			read = readSync(fd, bytes, size, bytes.length - size, null);
+		}
+		if (size > MAX_PART) throw new ContextRefused(`larger than ${MAX_PART} bytes`);
+		let text: string;
+		try {
+			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+		} catch {
+			throw new ContextRefused("not valid UTF-8");
+		}
+		if (text.trim() === "") throw new ContextRefused("the file is blank");
+		return text;
+	} finally {
+		closeSync(fd);
+	}
 }
 
 function deliveryNamed(name: string): Delivery {

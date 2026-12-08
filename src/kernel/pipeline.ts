@@ -6,6 +6,11 @@ import type { CommandFailed, RunRecord } from "./store.ts";
 
 /** What a pipeline asks of one agent call. */
 export interface AgentCall {
+	/**
+	 * What this call should do, such as "write a failing test, change no other code". Fenced into the
+	 * brief after the task, at most 4 KiB.
+	 */
+	readonly instruction?: string;
 	/** The last verify failure, fenced into the brief for the agent to fix. */
 	readonly feedback?: CommandFailed;
 	/** A review's blocking findings, fenced into the brief for the agent to fix. */
@@ -58,6 +63,8 @@ export type CheckResult =
 export interface RunContext {
 	/** Untrusted. */
 	readonly task: string;
+	/** From `--context`: quoted material, never instructions. Every brief fences it. Untrusted. */
+	readonly context?: string;
 	/** Aborted on `stop`, Ctrl-C or the run wall. */
 	readonly signal: AbortSignal;
 	/** One agent call from the branch head (the base before the first commit). */

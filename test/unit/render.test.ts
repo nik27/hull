@@ -105,6 +105,15 @@ describe("renderRun", () => {
 		expect(both).toContain(`pr        ${url}\n          failed; hull deliver`);
 	});
 
+	it("shows a named pipeline and the context's size, not its text", () => {
+		const text = renderRun({ ...ended, pipeline: `bugfix${HOSTILE}`, context: "é issue" });
+		expect(text).toContain("context   8 bytes, quoted to the agent\n");
+		expect(text).toContain("pipeline  bugfixabcdef31mg\n");
+		expect(text).not.toContain("é issue");
+		expect(text).not.toMatch(UNSAFE);
+		expect(renderRun(ended)).not.toMatch(/^(pipeline|context) /m);
+	});
+
 	it("marks only a delivered branch as verified", () => {
 		const { reason: _, ...rest } = ended;
 		const delivered = renderRun({ ...rest, outcome: "delivered" });
