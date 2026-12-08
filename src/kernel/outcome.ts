@@ -46,12 +46,6 @@ export function decide(facts: Facts): Decision {
 	return { outcome: "delivered" };
 }
 
-/** Verify runs only when it could still change the outcome. */
-export function verifyCounts(facts: Facts): boolean {
-	const { reason } = decide({ ...facts, verifyFailed: false });
-	return reason === undefined || reason === "report_blocked";
-}
-
 export function exitCode(outcome: Outcome | undefined): number {
 	if (outcome === "delivered") return 0;
 	if (outcome === "needs_you") return 2;

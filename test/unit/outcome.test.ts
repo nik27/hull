@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decide, exitCode, type Facts, verifyCounts } from "../../src/kernel/outcome.ts";
+import { decide, exitCode, type Facts } from "../../src/kernel/outcome.ts";
 
 const clean: Facts = { spendCapped: false, agent: "ok", report: "done" };
 
@@ -66,16 +66,6 @@ describe("decide", () => {
 		],
 	])("puts %s", (_, facts, decision) => {
 		expect(decide(facts)).toEqual(decision);
-	});
-});
-
-describe("verifyCounts", () => {
-	it("runs verify only when it could still change the outcome", () => {
-		expect(verifyCounts(clean)).toBe(true);
-		expect(verifyCounts({ ...clean, report: "blocked" })).toBe(true);
-		expect(verifyCounts({ ...clean, refused: "x" })).toBe(false);
-		expect(verifyCounts({ ...clean, deps: "x" })).toBe(false);
-		expect(verifyCounts({ ...clean, spendCapped: true })).toBe(false);
 	});
 });
 

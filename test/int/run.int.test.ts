@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, inject, it } from "vitest";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { secretMatcher } from "../../src/kernel/leak.ts";
+import type { Pipeline } from "../../src/kernel/pipeline.ts";
 import { runTask, type TaskOptions } from "../../src/kernel/run.ts";
 import {
 	createRun,
@@ -143,6 +144,22 @@ describe("runTask with a subscription", () => {
 		leftNothing(record, files.dir);
 	});
 
+	it("ends usage_limit on a 429, with no retry and no branch", async () => {
+		const { record, files, steps } = await runCase({
+			subscription: true,
+			script: { write: { "b.txt": "b\n" }, apiError: 429 },
+			options: { infraBackoffMs: 0 },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "usage_limit",
+			detail: "API Error: 429",
+		});
+		expect(record.branch).toBeUndefined();
+		expect(steps).not.toContain("infra");
+		leftNothing(record, files.dir);
+	});
+
 	it("refuses to run when the store does not redact the token", async () => {
 		const source = makeRepo(path.join(dir(), "src"), { "a.txt": "a\n" });
 		const record = await runTask({
@@ -212,6 +229,78 @@ describe("runTask", () => {
 			"end",
 		]);
 		leftNothing(record, files.dir);
+	});
+
+	it("delivers a planted failing check through a retry that starts from the last result", async () => {
+		const { record, source, files, steps } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				retry: { write: { "c.txt": "c\n" }, feedbackTo: "feedback.txt" },
+			},
+			verify: ["echo checking; test -f c.txt"],
+		});
+		expect(record).toMatchObject({
+			outcome: "delivered",
+			branch: branchOf(record),
+			changed: ["b.txt", "c.txt", "feedback.txt"],
+		});
+		expect(record.failed).toBeUndefined();
+		const branch = branchOf(record);
+		expect(sh(source, "rev-parse", branch)).toBe(record.commit);
+		// The retry's parent is the first result, and the retry kept its work.
+		expect(sh(source, "rev-parse", `${branch}^^`)).toBe(record.base);
+		expect(sh(source, "show", `${branch}^:b.txt`)).toBe("b");
+		expect(sh(source, "show", `${branch}:b.txt`)).toBe("b");
+		const feedback = sh(source, "show", `${branch}:feedback.txt`);
+		expect(feedback).toContain("command: echo checking; test -f c.txt");
+		expect(feedback).toContain("exited 1");
+		expect(feedback).toContain("checking");
+		const attempt = ["agent", "result", "branch", "checks", "verify"];
+		expect(steps).toEqual(["input", "image", "setup", ...attempt, ...attempt, "end"]);
+		leftNothing(record, files.dir);
+	});
+
+	it("retries an API failure as infra, and fails once the retries are spent", async () => {
+		const { record, files, steps } = await runCase({
+			script: { write: { "b.txt": "b\n" }, apiError: 529 },
+			options: { infraBackoffMs: 0 },
+		});
+		expect(record).toMatchObject({
+			outcome: "failed",
+			reason: "agent_failed",
+			detail: "infra failures: API 529, API 529, API 529",
+		});
+		expect(record.branch).toBeUndefined();
+		expect(steps.filter((step) => step === "infra")).toHaveLength(2);
+		leftNothing(record, files.dir);
+	});
+
+	it("makes a pipeline's delivered with no check unverified", async () => {
+		const pipeline: Pipeline = async (ctx) => {
+			await ctx.agent();
+			return { outcome: "delivered" };
+		};
+		const { record, steps } = await runCase({
+			script: { write: { "b.txt": "b\n" } },
+			options: { pipeline },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "unverified",
+			branch: branchOf(record),
+		});
+		expect(steps).not.toContain("verify");
+	});
+
+	it("fails a pipeline that asks for a seventh agent call", async () => {
+		const pipeline: Pipeline = async (ctx) => {
+			for (let call = 0; call < 7; call++) await ctx.agent();
+			return { outcome: "delivered" };
+		};
+		const { record, steps } = await runCase({ script: {}, options: { pipeline } });
+		expect(record).toMatchObject({ outcome: "failed", reason: "error" });
+		expect(record.detail).toMatch(/at most 6 agent calls/);
+		expect(steps.filter((step) => step === "agent")).toHaveLength(6);
 	});
 
 	it("leaves an unverified branch when verify is red", async () => {
@@ -303,14 +392,33 @@ describe("runTask", () => {
 		leftNothing(record, files.dir);
 	});
 
-	it("fails at the run wall", async () => {
-		const { record, files } = await runCase({
+	it("fails at the run wall without starting a call it has no time for", async () => {
+		const started = performance.now();
+		const { record, files, steps } = await runCase({
 			script: { sleep: 60 },
 			options: { wallMs: 8000 },
 		});
 		expect(record).toMatchObject({ outcome: "failed", reason: "run_wall" });
+		expect(steps).not.toContain("result");
+		expect(performance.now() - started).toBeLessThan(30_000);
 		leftNothing(record, files.dir);
 	});
+
+	it("fails when the run wall falls during verify, and keeps the branch", async () => {
+		// Long enough for one call to start: a sixth is reserved, and a call needs a minute.
+		const { record, source, files } = await runCase({
+			script: { write: { "b.txt": "b\n" } },
+			verify: ["sleep 120"],
+			options: { wallMs: 90_000 },
+		});
+		expect(record).toMatchObject({
+			outcome: "failed",
+			reason: "run_wall",
+			branch: branchOf(record),
+		});
+		expect(sh(source, "rev-parse", branchOf(record))).toBe(record.commit);
+		leftNothing(record, files.dir);
+	}, 150_000);
 
 	it("starts no container once stopped, even one a step was about to start", async () => {
 		const controller = new AbortController();

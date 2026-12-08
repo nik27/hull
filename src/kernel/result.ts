@@ -138,11 +138,12 @@ async function stageWork(
 	snapshot: Snapshot,
 	call: GitCall,
 	limits: ScanLimits,
+	parent: string,
 ): Promise<TreeEntry[]> {
 	const work = call.workTree ?? "";
 	const sizes = await scan(work, new Set(snapshot.paths), limits);
-	const tracked = (await listTree(git, input.hostGit, input.commit)).map((entry) => entry.path);
-	await must(git, ["read-tree", input.commit], call);
+	const tracked = (await listTree(git, input.hostGit, parent)).map((entry) => entry.path);
+	await must(git, ["read-tree", parent], call);
 	// Where a filesystem folds case, git finds a file by a name it no longer has, and keeps both.
 	const gone = tracked.filter((file) => !sizes.has(file)).map((file) => `${file}\0`);
 	await must(git, ["update-index", "-z", "--force-remove", "--stdin"], {
@@ -187,11 +188,15 @@ export async function makeResult(
 		readonly title: string;
 		readonly at: Date;
 		readonly limits?: ScanLimits;
+		/** The commit the work started from; the base when not given. */
+		readonly parent?: string;
 	},
 ): Promise<Result> {
 	const { input, snapshot } = options;
+	const parent = options.parent ?? input.commit;
 	return withIndex(input, options.work, async (call) => {
-		const entries = await stageWork(git, input, snapshot, call, options.limits ?? SCAN_LIMITS);
+		const limits = options.limits ?? SCAN_LIMITS;
+		const entries = await stageWork(git, input, snapshot, call, limits, parent);
 		const repo = entries.find((entry) => entry.mode === "160000");
 		if (repo) throw new ResultRefusal("nested_repo", repo.path);
 		// Whether this filesystem folds case.
@@ -207,9 +212,9 @@ export async function makeResult(
 			await must(git, ["update-index", "-z", "--index-info"], { ...call, stdin });
 		}
 		const tree = await must(git, ["write-tree"], call);
-		if (tree === (await treeOf(git, input.hostGit, input.commit))) return { kind: "no_change" };
+		if (tree === (await treeOf(git, input.hostGit, parent))) return { kind: "no_change" };
 		const title = cleanText(options.title).split("\n")[0]?.trim().slice(0, 72) || "hull result";
-		const commit = await must(git, ["commit-tree", tree, "-p", input.commit, "-F", "-"], {
+		const commit = await must(git, ["commit-tree", tree, "-p", parent, "-F", "-"], {
 			gitDir: input.hostGit,
 			identity: { ...RESULT_AUTHOR, at: options.at },
 			stdin: `${title}\n`,

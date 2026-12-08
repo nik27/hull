@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { BranchExists, writeBranch } from "../../src/kernel/branch.ts";
+import { BranchExists, BranchMoved, moveBranch, writeBranch } from "../../src/kernel/branch.ts";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { makeResult } from "../../src/kernel/result.ts";
 import { checkout, type Input } from "../../src/kernel/workspace.ts";
@@ -79,5 +79,44 @@ describe("writeBranch", () => {
 		await expect(writeBranch(git, { source, input, run: "../x", commit })).rejects.toThrow(
 			"run id",
 		);
+	});
+});
+
+describe("moveBranch", () => {
+	/** A second result on top of the first, as a retry makes it. */
+	async function next(): Promise<string> {
+		const work = path.join(dir(), "work2");
+		await checkout(git, input, work, commit);
+		writeFileSync(path.join(work, "b.txt"), "retry\n");
+		const snapshot = { work, home: work, paths: [], executable: [] };
+		const result = await makeResult(git, {
+			input,
+			snapshot,
+			work,
+			title: "t",
+			at: new Date(),
+			parent: commit,
+		});
+		if (result.kind !== "made") throw new Error();
+		return result.commit;
+	}
+
+	it("moves hull/<run> from the last result to the next", async () => {
+		await writeBranch(git, { source, input, run: "r-1", commit });
+		const second = await next();
+		await moveBranch(git, { source, input, run: "r-1", from: commit, to: second });
+		expect(sh(source, "rev-parse", "hull/r-1")).toBe(second);
+		expect(sh(source, "rev-parse", "hull/r-1^")).toBe(commit);
+		expect(sh(source, "cat-file", "-p", "hull/r-1:a.txt")).toBe("by the agent");
+	});
+
+	it("leaves a branch someone else moved", async () => {
+		await writeBranch(git, { source, input, run: "r-1", commit });
+		sh(source, "branch", "--force", "hull/r-1", "HEAD");
+		const second = await next();
+		await expect(
+			moveBranch(git, { source, input, run: "r-1", from: commit, to: second }),
+		).rejects.toThrow(BranchMoved);
+		expect(sh(source, "rev-parse", "hull/r-1")).toBe(sh(source, "rev-parse", "HEAD"));
 	});
 });

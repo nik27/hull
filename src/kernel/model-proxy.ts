@@ -3,15 +3,17 @@ import type { Container, Docker } from "./docker/docker.ts";
 import { PEER_PORT, peerAttachments, type RunNetworks } from "./docker/peer.ts";
 import type { RunId } from "./docker/spec.ts";
 import type { ProxyConfig } from "./proxy/main.ts";
-import type { ResponseLine, UsageLine } from "./proxy/server.ts";
+import type { ReserveLine, ResponseLine, UsageLine } from "./proxy/server.ts";
 import type { TunnelConfig, TunnelLine } from "./proxy/tunnel.ts";
 
 /** Step containers get its address and a token worth nothing elsewhere. */
 export interface RunProxy {
 	readonly baseUrl: string;
 	readonly token: string;
-	/** Micro-dollars, as last reported. */
+	/** Micro-dollars: what is settled, plus the request in flight at its worst. */
 	spent(): number;
+	/** It exited before `stop()`. */
+	died(): boolean;
 	usage(): readonly UsageLine[];
 	/** Every upstream response status so far. */
 	statuses(): readonly number[];
@@ -23,6 +25,8 @@ export interface RunTunnel {
 	readonly proxyUrl: string;
 	/** Every CONNECT so far. Targets are untrusted. */
 	connects(): readonly TunnelLine[];
+	/** It exited before `stop()`. */
+	died(): boolean;
 	stop(): Promise<void>;
 }
 
@@ -30,6 +34,29 @@ export interface RunTunnel {
 export const API_TARGET = "api.anthropic.com:443";
 
 const UP_MS = 30_000;
+
+/**
+ * Settled spend plus a reserve no usage line settled yet: the request a proxy that died left open
+ * counts at its worst, so the total is never stale.
+ */
+export function spentOf(lines: readonly (UsageLine | ReserveLine)[]): number {
+	let spent = 0;
+	let open = 0;
+	for (const line of lines) {
+		if (line.type === "reserve") open = line.cost;
+		else {
+			spent = line.spent;
+			open = 0;
+		}
+	}
+	return spent + open;
+}
+
+interface Peer {
+	readonly container: Container;
+	died(): boolean;
+	stop(): Promise<void>;
+}
 
 interface PeerOptions {
 	readonly run: RunId;
@@ -47,7 +74,7 @@ async function startPeer(
 		readonly config: unknown;
 		readonly onLine: (value: { type?: unknown }) => void;
 	},
-): Promise<Container> {
+): Promise<Peer> {
 	const container = await docker.start({
 		run: options.run,
 		role: "peer",
@@ -93,7 +120,19 @@ async function startPeer(
 	} finally {
 		clearTimeout(timer);
 	}
-	return container;
+	let stopping = false;
+	let died = false;
+	void container.exit.then(() => {
+		if (!stopping) died = true;
+	});
+	return {
+		container,
+		died: () => died,
+		async stop() {
+			stopping = true;
+			await container.kill();
+		},
+	};
 }
 
 /** The key goes over stdin only. */
@@ -114,26 +153,29 @@ export async function startProxy(
 		host,
 		port: PEER_PORT,
 	};
-	const lines: UsageLine[] = [];
+	const lines: (UsageLine | ReserveLine)[] = [];
 	const statuses: number[] = [];
-	const container = await startPeer(docker, {
+	const peer = await startPeer(docker, {
 		...options,
 		entry: "main.ts",
 		config,
 		onLine(value) {
-			if (value.type === "usage") lines.push(value as UsageLine);
+			if (value.type === "usage" || value.type === "reserve") {
+				lines.push(value as UsageLine | ReserveLine);
+			}
 			if (value.type === "response") statuses.push((value as ResponseLine).status);
 		},
 	});
 	return {
 		baseUrl: `http://${host}:${PEER_PORT}`,
 		token,
-		spent: () => lines.at(-1)?.spent ?? 0,
-		usage: () => [...lines],
+		spent: () => spentOf(lines),
+		died: peer.died,
+		usage: () => lines.filter((line) => line.type === "usage"),
 		statuses: () => [...statuses],
 		async stop() {
-			await container.kill();
-			return [...lines];
+			await peer.stop();
+			return lines.filter((line) => line.type === "usage");
 		},
 	};
 }
@@ -143,7 +185,7 @@ export async function startTunnel(docker: Docker, options: PeerOptions): Promise
 	const host = options.networks.peerIp;
 	const config: TunnelConfig = { allow: API_TARGET, host, port: PEER_PORT };
 	const connects: TunnelLine[] = [];
-	const container = await startPeer(docker, {
+	const peer = await startPeer(docker, {
 		...options,
 		entry: "tunnel.ts",
 		config,
@@ -154,8 +196,7 @@ export async function startTunnel(docker: Docker, options: PeerOptions): Promise
 	return {
 		proxyUrl: `http://${host}:${PEER_PORT}`,
 		connects: () => [...connects],
-		async stop() {
-			await container.kill();
-		},
+		died: peer.died,
+		stop: peer.stop,
 	};
 }

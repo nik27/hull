@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import type { Git } from "./git.ts";
 import { REPORT_PATH } from "./report.ts";
+import type { CommandFailed } from "./store.ts";
 import { byteLength, cleanText, headBytes } from "./text.ts";
 import { type Input, isRegular, readBlob, treeByPath } from "./workspace.ts";
 
@@ -12,6 +13,8 @@ export interface BriefInput {
 	/** Globs `.hull.json` adds. */
 	readonly refused: readonly string[];
 	readonly builtIn: readonly string[];
+	/** The last attempt's verify failure, to fix. */
+	readonly feedback?: CommandFailed;
 }
 
 export interface RepoInstruction {
@@ -73,7 +76,32 @@ export function brief(input: BriefInput, random: Uint8Array = randomBytes(16)): 
 	for (const { name, text } of input.instructions) {
 		parts.push(`## The repository's ${name}\n\n${block(name, text)}`);
 	}
+	if (input.feedback !== undefined) {
+		parts.push(
+			[
+				"## Verify failed on your last attempt",
+				"",
+				"/workspace holds that attempt. The repository's checks failed on it, so fix what made them fail. The command's output tails follow.",
+				"",
+				block("verify failure", failureText(input.feedback)),
+			].join("\n"),
+		);
+	}
 	return `${parts.join("\n\n")}\n`;
+}
+
+function failureText(failed: CommandFailed): string {
+	const ended = failed.timedOut ? "timed out" : `exited ${failed.code}`;
+	return [
+		`command: ${failed.command}`,
+		ended,
+		"",
+		"stdout (tail):",
+		failed.stdoutTail,
+		"",
+		"stderr (tail):",
+		failed.stderrTail,
+	].join("\n");
 }
 
 /** `undefined` when it leaves the repository. */

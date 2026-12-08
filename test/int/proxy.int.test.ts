@@ -75,6 +75,8 @@ describe("the model proxy", () => {
 		// Anthropic's own 401: the call reached the API with the key in place of the run token.
 		expect(report).toMatchObject({ result: "error", apiStatus: 401 });
 		expect(peer.proxy.statuses()).toEqual([401]);
-		expect(peer.proxy.usage()).toEqual([]);
+		// The reserve is settled at nothing.
+		expect(peer.proxy.usage().map((line) => line.cost)).toEqual([0]);
+		expect(peer.proxy.spent()).toBe(0);
 	});
 });

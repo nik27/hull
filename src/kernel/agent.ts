@@ -37,6 +37,8 @@ export interface AgentOptions {
 	/** Absolute. */
 	readonly root: string;
 	readonly wallSeconds?: number;
+	/** Where the work starts; the base when not given. */
+	readonly commit?: string;
 }
 
 /** The caller removes `dir` (which holds `work`) with `removeTree`. */
@@ -57,7 +59,7 @@ export interface AgentRun {
  */
 export async function runAgent(options: AgentOptions): Promise<AgentRun> {
 	const { docker } = options;
-	const { dir, work, home } = await freshCopy(options, "agent-", options.snapshot);
+	const { dir, work, home } = await freshCopy(options, "agent-", options.snapshot, options.commit);
 	try {
 		const out = path.join(dir, "out");
 		mkdirSync(out, { mode: 0o700 });

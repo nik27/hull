@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import {
 	betasAllowed,
+	type Checked,
 	checkBody,
 	checkTarget,
 	forwardedHeaders,
@@ -36,7 +37,16 @@ export interface ResponseLine {
 	readonly status: number;
 }
 
-export type ProxyLine = UsageLine | ResponseLine;
+/**
+ * Before a metered request goes upstream: its worst cost, in micro-dollars. Exactly one usage line
+ * follows unless the proxy dies, so the host can count it as spent until then.
+ */
+export interface ReserveLine {
+	readonly type: "reserve";
+	readonly cost: number;
+}
+
+export type ProxyLine = UsageLine | ResponseLine | ReserveLine;
 
 export interface ProxyOptions {
 	/** Sent upstream only. */
@@ -203,10 +213,33 @@ export function createProxy(options: ProxyOptions): http.Server {
 
 		const metered = target.path === "/v1/messages";
 		const worst = () => worstCost(checked.price, checked.body.length, checked.maxTokens);
+		let open = metered;
+		const charge = (model: string, usage: Usage | null, cost: number, estimated: boolean) => {
+			open = false;
+			settle(model, usage, cost, estimated);
+		};
+		if (metered) options.emit({ type: "reserve", cost: worst() });
+		try {
+			await forward(req, res, target, checked, worst, charge);
+		} finally {
+			// Whatever went wrong after the reserve, it is charged.
+			if (open) charge(checked.model, null, worst(), true);
+		}
+	}
+
+	async function forward(
+		req: IncomingMessage,
+		res: ServerResponse,
+		target: { readonly path: string; readonly beta: boolean },
+		checked: Checked,
+		worst: () => number,
+		charge: (model: string, usage: Usage | null, cost: number, estimated: boolean) => void,
+	): Promise<void> {
+		const metered = target.path === "/v1/messages";
 		const path = target.path + (target.beta ? "?beta=true" : "");
 		const sent = await send(options, timeouts, path, forwardedHeaders(req.headers), checked.body);
 		if ("error" in sent) {
-			if (metered && sent.sent) settle(checked.model, null, worst(), true);
+			if (metered) charge(checked.model, null, sent.sent ? worst() : 0, sent.sent);
 			return answer(res, UPSTREAM);
 		}
 		const { response } = sent;
@@ -218,7 +251,7 @@ export function createProxy(options: ProxyOptions): http.Server {
 		if ((status >= 300 && status < 400) || encoded || leaked) {
 			// None of these can be metered or scanned.
 			response.destroy();
-			if (metered) settle(checked.model, null, worst(), true);
+			if (metered) charge(checked.model, null, worst(), true);
 			return answer(res, UPSTREAM);
 		}
 
@@ -264,17 +297,22 @@ export function createProxy(options: ProxyOptions): http.Server {
 		// A response cut off upstream must not reach the run as one that ended.
 		if (!response.complete) res.destroy();
 		else if (passing && !res.destroyed) res.end(scanner.flush());
-		if (!metered || !ok) return;
+		if (!metered) return;
+		// The API does not bill a request it answered with an error status.
+		if (!ok) return charge(checked.model, null, 0, false);
 		const read = reading.finish();
 		const price = PRICES.get(read.model ?? checked.model);
-		if (read.errored && !read.started) settle(checked.model, null, 0, true);
+		if (read.errored && !read.started) charge(checked.model, null, 0, true);
 		else if (read.usage && price) {
-			const output = read.complete
-				? read.usage.output
-				: Math.max(read.usage.output, checked.maxTokens);
+			// Ended by an error event, it generated no more than it sent; cut silently, it may have.
+			const sentAtMost =
+				read.errored && read.streamed !== undefined
+					? Math.min(read.streamed, checked.maxTokens)
+					: checked.maxTokens;
+			const output = read.complete ? read.usage.output : Math.max(read.usage.output, sentAtMost);
 			const usage = { ...read.usage, output };
-			settle(read.model ?? checked.model, usage, costOf(price, usage), !read.complete);
-		} else settle(checked.model, read.usage ?? null, worst(), true);
+			charge(read.model ?? checked.model, usage, costOf(price, usage), !read.complete);
+		} else charge(checked.model, read.usage ?? null, worst(), true);
 	}
 
 	return http.createServer({ requestTimeout: 0, headersTimeout: 30_000 }, (req, res) => {

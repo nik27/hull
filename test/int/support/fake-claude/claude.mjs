@@ -46,6 +46,12 @@ if (script.leak) {
 	const { file, encode } = script.leak;
 	writeFileSync(file, encode === "base64" ? Buffer.from(`T=${token}`).toString("base64") : token);
 }
+// A retry's brief holds the last verify failure; `retry` is what the fake does then.
+const failure = /<<<HULL-[0-9a-f]+ BEGIN verify failure>>>\n([\s\S]*?)\n<<<HULL-/.exec(prompt);
+if (failure && script.retry) {
+	if (script.retry.feedbackTo) writeFileSync(script.retry.feedbackTo, failure[1]);
+	Object.assign(script, { write: script.retry.write ?? {} });
+}
 for (const [file, text] of Object.entries(script.write ?? {})) {
 	mkdirSync(path.dirname(file), { recursive: true });
 	writeFileSync(file, text);
@@ -59,25 +65,36 @@ if (script.sleep) await new Promise((resolve) => setTimeout(resolve, script.slee
 const event = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 event({ type: "system", subtype: "init", session_id: "fake" });
 event(
-	script.turnCap
+	script.apiError
 		? {
 				type: "result",
-				subtype: "error_max_turns",
+				subtype: "success",
 				is_error: true,
-				terminal_reason: "max_turns",
-				num_turns: 201,
-				result: "Reached maximum number of turns (200)",
+				terminal_reason: "completed",
+				api_error_status: script.apiError,
+				num_turns: 1,
+				result: `API Error: ${script.apiError}`,
 				total_cost_usd: 0,
 			}
-		: {
-				type: "result",
-				subtype: "success",
-				is_error: false,
-				terminal_reason: "completed",
-				num_turns: 1,
-				result: "fake done",
-				total_cost_usd: 0,
-			},
+		: script.turnCap
+			? {
+					type: "result",
+					subtype: "error_max_turns",
+					is_error: true,
+					terminal_reason: "max_turns",
+					num_turns: 201,
+					result: "Reached maximum number of turns (200)",
+					total_cost_usd: 0,
+				}
+			: {
+					type: "result",
+					subtype: "success",
+					is_error: false,
+					terminal_reason: "completed",
+					num_turns: 1,
+					result: "fake done",
+					total_cost_usd: 0,
+				},
 );
 // The real CLI exits non-zero at the turn cap.
-if (script.turnCap) process.exitCode = 1;
+if (script.turnCap || script.apiError) process.exitCode = 1;

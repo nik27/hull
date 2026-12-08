@@ -24,7 +24,11 @@ export type NeedsYou =
 	| "verify_red"
 	| "report_blocked"
 	| "turn_cap"
-	| "token_leak";
+	| "token_leak"
+	/** A pipeline said delivered for a commit no check passed. */
+	| "unverified"
+	/** Subscription mode: the plan's usage limit (a 429). */
+	| "usage_limit";
 
 export type Failure =
 	| "input_refused"
@@ -35,6 +39,8 @@ export type Failure =
 	| "agent_timeout"
 	| "result_refused"
 	| "run_wall"
+	/** `hull/<id>` no longer pointed where hull left it. */
+	| "branch_moved"
 	/** Derived on read, never written. */
 	| "owner_gone"
 	| "error";
