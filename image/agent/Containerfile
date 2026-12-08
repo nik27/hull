@@ -1,0 +1,39 @@
+# The agent image: a thin layer over a repository's own Debian or Ubuntu base.
+# Node is needed only to fetch and verify the pinned binaries, so that happens in a stage of its own.
+ARG BASE
+FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS fetch
+ARG TARGETARCH
+COPY fetch-cli.mjs cli-pin.json fetch-pnpm.mjs pnpm-pin.json /tmp/build/
+RUN node /tmp/build/fetch-cli.mjs "$TARGETARCH" \
+	&& node /tmp/build/fetch-pnpm.mjs \
+	&& chmod 0755 /opt/claude /opt/claude/claude \
+	&& chmod -R u=rwX,go=rX /opt/pnpm \
+	&& chmod 0755 /opt/pnpm/bin/pnpm.cjs
+
+FROM ${BASE}
+# The base may have set a user of its own; the layer installs as root, and USER below drops it.
+USER root
+# Only Debian and Ubuntu: the layer installs with apt and runs a glibc binary.
+RUN if [ -r /etc/os-release ]; then . /etc/os-release; fi; \
+	case " ${ID:-} ${ID_LIKE:-} " in \
+		*" debian "*|*" ubuntu "*) ;; \
+		*) echo "hull: the base image must be Debian or Ubuntu (found '${ID:-unknown}')" >&2; exit 1;; \
+	esac
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends ca-certificates git \
+	&& rm -rf /var/lib/apt/lists/*
+COPY --from=fetch /opt/claude /opt/claude
+COPY --from=fetch /opt/pnpm /opt/pnpm
+# pnpm runs on Node, so it is on the path only where the base has Node.
+# Ours win over a claude or pnpm the base already has.
+RUN ln -sf /opt/claude/claude /usr/local/bin/claude \
+	&& if command -v node >/dev/null; then ln -sf /opt/pnpm/bin/pnpm.cjs /usr/local/bin/pnpm; fi
+# No repository gets another pnpm than this one.
+ENV COREPACK_ROOT=/opt/pnpm
+ENV NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=false
+RUN mkdir -m 0755 -p /home/agent /workspace /hull /hull/out
+# Unreadable, so the kernel keeps its process closed to others of the same user: no ptrace, no memory.
+RUN install -m 0711 /usr/bin/timeout /usr/local/bin/hull-wall
+ENTRYPOINT []
+CMD []
+USER 65534:65534
