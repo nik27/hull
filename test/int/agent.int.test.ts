@@ -55,7 +55,7 @@ async function agent(script: object, wallSeconds?: number) {
 		input: base.input,
 		snapshot,
 		networks: peer,
-		proxy: peer.proxy,
+		access: { kind: "proxy", baseUrl: peer.proxy.baseUrl, token: peer.proxy.token },
 		user: USER,
 		prompt,
 		model: "claude-sonnet-5-5",

@@ -24,8 +24,7 @@ it("runs a two-turn task through the proxy, cached and metered as Claude Code co
 		prompt: "Run `echo hull-live` with the Bash tool, then reply with exactly what it printed.",
 		model: "claude-sonnet-5-5",
 		tools: AGENT_TOOLS,
-		baseUrl: proxy.baseUrl,
-		token: proxy.token,
+		access: { kind: "proxy", baseUrl: proxy.baseUrl, token: proxy.token },
 	});
 	const claude = await host.start(
 		agentSpec(run, {

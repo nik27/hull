@@ -232,6 +232,10 @@ describe("refusedPath", () => {
 		".claude/settings.json",
 		".hull.json",
 		".vscode/tasks.json",
+		"web/.vscode/launch.json",
+		".vscode/settings.json",
+		".cargo/config",
+		"crates/x/.cargo/config.toml",
 		".devcontainer/devcontainer.json",
 		"sub/.envrc",
 	])("refuses %s", async (file) => {

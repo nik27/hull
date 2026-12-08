@@ -30,6 +30,7 @@ describe("the model proxy", () => {
 			"prices.ts",
 			"scan.ts",
 			"server.ts",
+			"tunnel.ts",
 		]);
 	});
 
@@ -53,8 +54,7 @@ describe("the model proxy", () => {
 			prompt: "Say ok",
 			model: "claude-sonnet-5-5",
 			tools: AGENT_TOOLS,
-			baseUrl: peer.proxy.baseUrl,
-			token: peer.proxy.token,
+			access: { kind: "proxy", baseUrl: peer.proxy.baseUrl, token: peer.proxy.token },
 		});
 		const spec = agentSpec(run, {
 			command: invocation.command,
@@ -75,6 +75,8 @@ describe("the model proxy", () => {
 		// Anthropic's own 401: the call reached the API with the key in place of the run token.
 		expect(report).toMatchObject({ result: "error", apiStatus: 401 });
 		expect(peer.proxy.statuses()).toEqual([401]);
-		expect(peer.proxy.usage()).toEqual([]);
+		// The reserve is settled at nothing.
+		expect(peer.proxy.usage().map((line) => line.cost)).toEqual([0]);
+		expect(peer.proxy.spent()).toBe(0);
 	});
 });

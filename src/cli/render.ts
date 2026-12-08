@@ -1,3 +1,4 @@
+import type { Finding } from "../kernel/review.ts";
 import type { CommandFailed, RunEvent, RunRecord } from "../kernel/store.ts";
 import { safeText } from "../kernel/text.ts";
 
@@ -44,7 +45,8 @@ export function renderList(records: readonly RunRecord[]): string {
 		.map((record) => {
 			const task = oneLine(record.task);
 			const cut = task.length > TASK_WIDTH ? `${task.slice(0, TASK_WIDTH - 1)}…` : task;
-			return `${record.id}  ${status(record).padEnd(width)}  ${dollars(record.spent).padStart(6)}  ${cut}\n`;
+			const spend = record.auth === "subscription" ? "—" : dollars(record.spent);
+			return `${record.id}  ${status(record).padEnd(width)}  ${spend.padStart(6)}  ${cut}\n`;
 		})
 		.join("");
 }
@@ -59,6 +61,22 @@ function failedLines(failed: CommandFailed): string[] {
 	return lines;
 }
 
+function reviewLines(review: NonNullable<RunRecord["review"]>): string[] {
+	const blocking = review.findings.filter((finding) => finding.severity === "blocking").length;
+	const lines = [
+		`review    ${review.findings.length} findings, ${blocking} blocking, on ${oneLine(review.commit).slice(0, 12)}`,
+	];
+	for (const finding of review.findings) lines.push(...findingLines(finding));
+	return lines;
+}
+
+function findingLines(finding: Finding): string[] {
+	const severity = finding.severity === "blocking" ? "blocking" : "note";
+	const line = finding.line === undefined ? "" : `:${finding.line}`;
+	const where = finding.path === undefined ? "" : ` ${oneLine(finding.path)}${line}`;
+	return [`  ${severity}${where}`, ...block(finding.title), ...block(finding.detail)];
+}
+
 /** `hull show`. Everything an agent, command or person wrote is cleaned. */
 export function renderRun(record: RunRecord): string {
 	const lines = [`run       ${record.id}`, `outcome   ${status(record)}`];
@@ -70,7 +88,10 @@ export function renderRun(record: RunRecord): string {
 	lines.push(`model     ${oneLine(record.model)}${effort}`);
 	const branch = branchText(record);
 	if (branch !== undefined) lines.push(`branch    ${branch}`);
-	let spend = `spend     ${dollars(record.spent)} of ${dollars(record.capUsd * 1_000_000)}`;
+	let spend =
+		record.auth === "subscription"
+			? "spend     subscription, not metered"
+			: `spend     ${dollars(record.spent)} of ${dollars(record.capUsd * 1_000_000)}`;
 	if (record.tokens !== undefined) {
 		const { input, output, cacheRead, cacheWrite } = record.tokens;
 		spend += ` · tokens in ${input}, out ${output}, cache read ${cacheRead}, cache write ${cacheWrite}`;
@@ -88,6 +109,7 @@ export function renderRun(record: RunRecord): string {
 		lines.push(`changed   ${record.changed.length} paths${more}`);
 		lines.push(...record.changed.map((file) => `    ${oneLine(file)}`));
 	}
+	if (record.review !== undefined) lines.push(...reviewLines(record.review));
 	if (record.failed !== undefined) lines.push(...failedLines(record.failed));
 	return `${lines.join("\n")}\n`;
 }

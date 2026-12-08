@@ -1,7 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, inject, it } from "vitest";
 import { gitRunner } from "../../src/kernel/git.ts";
+import { secretMatcher } from "../../src/kernel/leak.ts";
+import type { Pipeline } from "../../src/kernel/pipeline.ts";
 import { runTask, type TaskOptions } from "../../src/kernel/run.ts";
 import {
 	createRun,
@@ -17,7 +19,7 @@ import { FAKE_KEY, host, OWNER, out, USER } from "./support/containers.ts";
 
 const dir = tempDir("hull-run-");
 
-const newRecord = (repo: string, task: string) =>
+const newRecord = (repo: string, task: string, token?: string) =>
 	createRun(
 		path.join(dir(), "home"),
 		recordWith({
@@ -28,13 +30,19 @@ const newRecord = (repo: string, task: string) =>
 			repo,
 			capUsd: 1,
 		}),
+		token === undefined ? undefined : secretMatcher(token),
 	);
+
+/** Stands in for a `claude setup-token` token; the tunnel never needs a real one here. */
+const TOKEN = "sk-ant-oat01-fake-subscription-token-for-hull-tests";
 
 interface Case {
 	readonly script?: object;
 	readonly setup?: readonly string[];
 	readonly verify?: readonly string[];
 	readonly options?: Partial<TaskOptions>;
+	/** Runs in subscription mode with `TOKEN`. */
+	readonly subscription?: boolean;
 }
 
 async function runCase(test: Case) {
@@ -43,13 +51,14 @@ async function runCase(test: Case) {
 		"a.txt": "a\n",
 		".hull.json": JSON.stringify(config),
 	});
-	const files = newRecord(source, `FAKE:${JSON.stringify(test.script ?? {})}`);
+	const token = test.subscription ? TOKEN : undefined;
+	const files = newRecord(source, `FAKE:${JSON.stringify(test.script ?? {})}`, token);
 	const seen: RunEvent[] = [];
 	const record = await runTask({
 		docker: host,
 		git: gitRunner(),
 		files,
-		key: FAKE_KEY,
+		auth: token ? { kind: "subscription", token } : { kind: "api-key", key: FAKE_KEY },
 		user: USER,
 		images: { agent: inject("fakeAgentImageId"), proxy: inject("proxyImageId") },
 		...test.options,
@@ -73,7 +82,125 @@ function leftNothing(record: RunRecord, dir: string) {
 
 const branchOf = (record: RunRecord) => `hull/${record.id}`;
 
+/** Every file of the run's store, as text. */
+const storeText = (files: { dir: string }) =>
+	readdirSync(files.dir)
+		.map((name) => readFileSync(path.join(files.dir, name), "utf8"))
+		.join("\n");
+
+/** Objects no ref reaches: what a fetch of the result would have left. */
+const unreachable = (source: string) => {
+	const all = sh(source, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split(
+		"\n",
+	);
+	const reached = new Set(
+		sh(source, "rev-list", "--objects", "--all")
+			.split("\n")
+			.map((line) => line.slice(0, 40)),
+	);
+	return all.filter((id) => !reached.has(id));
+};
+
+/** Exits 0 only when the subscription token is not in its environment. */
+const NO_TOKEN = "! printenv CLAUDE_CODE_OAUTH_TOKEN >/dev/null";
+
+describe("runTask with a subscription", () => {
+	it("delivers through the tunnel; setup and verify never see the token", async () => {
+		const { record, source, files } = await runCase({
+			subscription: true,
+			script: { write: { "b.txt": "b\n" }, envNames: "seen.json" },
+			setup: [NO_TOKEN],
+			verify: [NO_TOKEN, "test -f b.txt"],
+		});
+		expect(record).toMatchObject({ outcome: "delivered", branch: branchOf(record), spent: 0 });
+		const seen = JSON.parse(sh(source, "show", `${branchOf(record)}:seen.json`)) as {
+			names: string[];
+			proxy: string;
+		};
+		expect(seen.names).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+		expect(seen.names).not.toContain("ANTHROPIC_BASE_URL");
+		expect(seen.names).not.toContain("ANTHROPIC_AUTH_TOKEN");
+		expect(seen.names).not.toContain("ANTHROPIC_API_KEY");
+		expect(seen.proxy).toMatch(/^http:\/\/[\d.]+:8787$/);
+		expect(storeText(files)).not.toContain(TOKEN);
+		leftNothing(record, files.dir);
+	});
+
+	it("writes no branch and no objects when the diff holds the token, encoded", async () => {
+		const { record, source, files } = await runCase({
+			subscription: true,
+			script: { write: { "b.txt": "b\n" }, leak: { file: "notes.txt", encode: "base64" } },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "token_leak",
+			detail: "notes.txt",
+		});
+		expect(record.branch).toBeUndefined();
+		expect(record.commit).toBeUndefined();
+		expect(sh(source, "branch", "--list", "hull/*")).toBe("");
+		expect(unreachable(source)).toEqual([]);
+		expect(storeText(files)).not.toContain(TOKEN);
+		leftNothing(record, files.dir);
+	});
+
+	it("ends usage_limit on a 429, with no retry and no branch", async () => {
+		const { record, files, steps } = await runCase({
+			subscription: true,
+			script: { write: { "b.txt": "b\n" }, apiError: 429 },
+			options: { infraBackoffMs: 0 },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "usage_limit",
+			detail: "API Error: 429",
+		});
+		expect(record.branch).toBeUndefined();
+		expect(steps).not.toContain("infra");
+		leftNothing(record, files.dir);
+	});
+
+	it("refuses to run when the store does not redact the token", async () => {
+		const source = makeRepo(path.join(dir(), "src"), { "a.txt": "a\n" });
+		const record = await runTask({
+			docker: host,
+			git: gitRunner(),
+			files: newRecord(source, "t"),
+			auth: { kind: "subscription", token: TOKEN },
+			user: USER,
+		});
+		expect(record).toMatchObject({ outcome: "failed", reason: "error" });
+		expect(record.detail).toMatch(/must redact its token/);
+	});
+
+	it("redacts a token the agent echoes into what is stored, and ends token_leak", async () => {
+		const { record, files } = await runCase({
+			subscription: true,
+			script: {
+				write: { "b.txt": "b\n" },
+				report: '{"status":"done","summary":"my token is $TOKEN"}',
+			},
+		});
+		expect(record).toMatchObject({ outcome: "needs_you", reason: "token_leak" });
+		expect(record.report?.summary).toBe("my token is [redacted]");
+		expect(storeText(files)).not.toContain(TOKEN);
+	});
+});
+
 describe("runTask", () => {
+	it("keeps the work of an agent stopped at the turn cap, unverified", async () => {
+		const { record, source, steps } = await runCase({
+			script: { write: { "b.txt": "b\n" }, turnCap: true },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "turn_cap",
+			branch: branchOf(record),
+		});
+		expect(sh(source, "show", `${branchOf(record)}:b.txt`)).toBe("b");
+		expect(steps).not.toContain("verify");
+	});
+
 	it("delivers a verified hull/<id> branch", async () => {
 		const { record, source, files, steps } = await runCase({
 			script: { write: { "b.txt": "b\n" }, report: '{"status":"done","summary":"made b"}' },
@@ -99,9 +226,200 @@ describe("runTask", () => {
 			"branch",
 			"checks",
 			"verify",
+			"review",
+			"review",
+			"end",
+		]);
+		expect(record.review).toEqual({ commit: record.commit, findings: [] });
+		leftNothing(record, files.dir);
+	});
+
+	it("delivers a planted failing check through a retry that starts from the last result", async () => {
+		const { record, source, files, steps } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				retry: { write: { "c.txt": "c\n" }, feedbackTo: "feedback.txt" },
+			},
+			verify: ["echo checking; test -f c.txt"],
+		});
+		expect(record).toMatchObject({
+			outcome: "delivered",
+			branch: branchOf(record),
+			changed: ["b.txt", "c.txt", "feedback.txt"],
+		});
+		expect(record.failed).toBeUndefined();
+		const branch = branchOf(record);
+		expect(sh(source, "rev-parse", branch)).toBe(record.commit);
+		// The retry's parent is the first result, and the retry kept its work.
+		expect(sh(source, "rev-parse", `${branch}^^`)).toBe(record.base);
+		expect(sh(source, "show", `${branch}^:b.txt`)).toBe("b");
+		expect(sh(source, "show", `${branch}:b.txt`)).toBe("b");
+		const feedback = sh(source, "show", `${branch}:feedback.txt`);
+		expect(feedback).toContain("command: echo checking; test -f c.txt");
+		expect(feedback).toContain("exited 1");
+		expect(feedback).toContain("checking");
+		const attempt = ["agent", "result", "branch", "checks", "verify"];
+		expect(steps).toEqual([
+			"input",
+			"image",
+			"setup",
+			...attempt,
+			...attempt,
+			"review",
+			"review",
 			"end",
 		]);
 		leftNothing(record, files.dir);
+	});
+
+	it("retries an API failure as infra, and fails once the retries are spent", async () => {
+		const { record, files, steps } = await runCase({
+			script: { write: { "b.txt": "b\n" }, apiError: 529 },
+			options: { infraBackoffMs: 0 },
+		});
+		expect(record).toMatchObject({
+			outcome: "failed",
+			reason: "agent_failed",
+			detail: "infra failures: API 529, API 529, API 529",
+		});
+		expect(record.branch).toBeUndefined();
+		expect(steps.filter((step) => step === "infra")).toHaveLength(2);
+		leftNothing(record, files.dir);
+	});
+
+	it("makes a pipeline's delivered with no check unverified", async () => {
+		const pipeline: Pipeline = async (ctx) => {
+			await ctx.agent();
+			return { outcome: "delivered" };
+		};
+		const { record, steps } = await runCase({
+			script: { write: { "b.txt": "b\n" } },
+			options: { pipeline },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "unverified",
+			branch: branchOf(record),
+		});
+		expect(steps).not.toContain("verify");
+	});
+
+	it("fails a pipeline that asks for a seventh agent call", async () => {
+		const pipeline: Pipeline = async (ctx) => {
+			for (let call = 0; call < 7; call++) await ctx.agent();
+			return { outcome: "delivered" };
+		};
+		const { record, steps } = await runCase({ script: {}, options: { pipeline } });
+		expect(record).toMatchObject({ outcome: "failed", reason: "error" });
+		expect(record.detail).toMatch(/at most 6 agent calls/);
+		expect(steps.filter((step) => step === "agent")).toHaveLength(6);
+	});
+
+	it("keeps nothing the reviewer changes: no commit, no branch move", async () => {
+		const finding = { severity: "non_blocking", title: "name", detail: "b could say more" };
+		const { record, source, files, steps } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				review: { write: { "b.txt": "reviewer\n", "r.txt": "r\n" }, findings: [finding] },
+			},
+		});
+		expect(record).toMatchObject({ outcome: "delivered", changed: ["b.txt"] });
+		expect(record.review).toEqual({ commit: record.commit, findings: [finding] });
+		const branch = branchOf(record);
+		expect(sh(source, "rev-parse", branch)).toBe(record.commit);
+		expect(sh(source, "rev-parse", `${branch}^`)).toBe(record.base);
+		expect(sh(source, "show", `${branch}:b.txt`)).toBe("b");
+		expect(steps.filter((step) => step === "agent")).toHaveLength(1);
+		leftNothing(record, files.dir);
+	});
+
+	it("gives a blocking finding on a touched path one fix round, then delivers", async () => {
+		const finding = { severity: "blocking", title: "b is empty", detail: "add c", path: "./b.txt" };
+		const { record, source, files, steps } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				review: { findings: [finding] },
+				fix: { write: { "c.txt": "c\n" }, findingTo: "finding.txt" },
+			},
+		});
+		expect(record).toMatchObject({
+			outcome: "delivered",
+			changed: ["b.txt", "c.txt", "finding.txt"],
+		});
+		const branch = branchOf(record);
+		expect(sh(source, "rev-parse", branch)).toBe(record.commit);
+		expect(sh(source, "rev-parse", `${branch}^`)).toBe(record.review?.commit);
+		expect(sh(source, "show", `${branch}:finding.txt`)).toBe(
+			"title: b is empty\npath: ./b.txt\ndetail: add c",
+		);
+		expect(steps.filter((step) => step === "agent")).toHaveLength(2);
+		expect(steps.filter((step) => step === "verify")).toHaveLength(2);
+		leftNothing(record, files.dir);
+	});
+
+	it("ignores a blocking finding on a path the change did not touch", async () => {
+		const finding = { severity: "blocking", title: "old bug", detail: "a", path: "a.txt" };
+		const { record, steps } = await runCase({
+			script: { write: { "b.txt": "b\n" }, review: { findings: [finding] }, fix: { write: {} } },
+		});
+		expect(record).toMatchObject({ outcome: "delivered", changed: ["b.txt"] });
+		expect(record.review?.findings).toEqual([{ ...finding, severity: "non_blocking" }]);
+		expect(steps.filter((step) => step === "agent")).toHaveLength(1);
+	});
+
+	it("puts the branch back on the reviewed commit when the fix round is red", async () => {
+		const finding = { severity: "blocking", title: "wrong", detail: "d", path: "b.txt" };
+		const { record, source, files } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				review: { findings: [finding] },
+				fix: { write: { "broken.txt": "x\n" } },
+			},
+			verify: ["test -f b.txt", "test ! -f broken.txt"],
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "review_blocking",
+			detail: "verify failed after the fix round; 1 blocking findings",
+			branch: branchOf(record),
+			changed: ["b.txt"],
+			failed: { step: "verify", command: "test ! -f broken.txt", code: 1 },
+		});
+		const reviewed = record.review?.commit;
+		expect(record.commit).toBe(reviewed);
+		expect(sh(source, "rev-parse", branchOf(record))).toBe(reviewed);
+		leftNothing(record, files.dir);
+	});
+
+	it("keeps the reviewed commit's report when the fix round changes nothing", async () => {
+		const finding = { severity: "blocking", title: "wrong", detail: "d", path: "b.txt" };
+		const { record, source } = await runCase({
+			script: {
+				write: { "b.txt": "b\n" },
+				report: '{"status":"done","summary":"made b"}',
+				review: { findings: [finding] },
+				fix: { write: {}, report: '{"status":"done","summary":"nothing to fix"}' },
+			},
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "review_blocking",
+			detail: "the fix round changed nothing; 1 blocking findings",
+			report: { summary: "made b" },
+		});
+		expect(sh(source, "rev-parse", branchOf(record))).toBe(record.commit);
+	});
+
+	it("ends review_failed when the reviewer writes no valid review", async () => {
+		const { record, source } = await runCase({
+			script: { write: { "b.txt": "b\n" }, review: { raw: '{"findings":"none"}' } },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "review_failed",
+			detail: "the review was invalid",
+		});
+		expect(sh(source, "rev-parse", branchOf(record))).toBe(record.commit);
 	});
 
 	it("leaves an unverified branch when verify is red", async () => {
@@ -168,7 +486,7 @@ describe("runTask", () => {
 			docker: host,
 			git: gitRunner(),
 			files,
-			key: FAKE_KEY,
+			auth: { kind: "api-key", key: FAKE_KEY },
 			user: USER,
 		});
 		expect(record).toMatchObject({ outcome: "failed", reason: "config" });
@@ -193,14 +511,33 @@ describe("runTask", () => {
 		leftNothing(record, files.dir);
 	});
 
-	it("fails at the run wall", async () => {
-		const { record, files } = await runCase({
+	it("fails at the run wall without starting a call it has no time for", async () => {
+		const started = performance.now();
+		const { record, files, steps } = await runCase({
 			script: { sleep: 60 },
 			options: { wallMs: 8000 },
 		});
 		expect(record).toMatchObject({ outcome: "failed", reason: "run_wall" });
+		expect(steps).not.toContain("result");
+		expect(performance.now() - started).toBeLessThan(30_000);
 		leftNothing(record, files.dir);
 	});
+
+	it("fails when the run wall falls during verify, and keeps the branch", async () => {
+		// Long enough for one call to start: a sixth is reserved, and a call needs a minute.
+		const { record, source, files } = await runCase({
+			script: { write: { "b.txt": "b\n" } },
+			verify: ["sleep 120"],
+			options: { wallMs: 90_000 },
+		});
+		expect(record).toMatchObject({
+			outcome: "failed",
+			reason: "run_wall",
+			branch: branchOf(record),
+		});
+		expect(sh(source, "rev-parse", branchOf(record))).toBe(record.commit);
+		leftNothing(record, files.dir);
+	}, 150_000);
 
 	it("starts no container once stopped, even one a step was about to start", async () => {
 		const controller = new AbortController();

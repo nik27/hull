@@ -38,7 +38,7 @@ const refused = (problem: ReportProblem): Report => ({
 });
 
 /** `undefined` when it breaks its rule. */
-function textOf(value: unknown, max: number): string | undefined {
+export function textOf(value: unknown, max: number): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const clean = cleanText(value);
 	return clean.trim() === "" || clean.length > max ? undefined : clean;
@@ -71,30 +71,47 @@ export function parseReport(bytes: Uint8Array): Report {
 const unreadable = (error: unknown) =>
 	["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
 
-/** Only once the container is gone, so nothing writes there. Follows no link, never blocks. */
-export async function readReport(outDir: string): Promise<Report> {
+/** What `readOutFile` found instead of a file's bytes. */
+export type OutProblem = "missing" | ReportProblem;
+
+/**
+ * Only once the container is gone, so nothing writes there. Follows no link, never blocks, reads at
+ * most `max` bytes.
+ */
+export async function readOutFile(
+	outDir: string,
+	name: string,
+	max: number,
+): Promise<Uint8Array | OutProblem> {
 	const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 	let handle: Awaited<ReturnType<typeof open>>;
 	try {
-		handle = await open(path.join(outDir, "report.json"), flags);
+		handle = await open(path.join(outDir, name), flags);
 	} catch (error) {
 		const { code } = error as NodeJS.ErrnoException;
-		if (code === "ENOENT") return MISSING;
-		if (code === "ELOOP" || code === "EMLINK" || code === "ENXIO") return refused("not_a_file");
-		if (unreadable(error)) return refused("unreadable");
+		if (code === "ENOENT") return "missing";
+		if (code === "ELOOP" || code === "EMLINK" || code === "ENXIO") return "not_a_file";
+		if (unreadable(error)) return "unreadable";
 		throw error;
 	}
 	try {
 		const stat = await handle.stat();
-		if (!stat.isFile()) return refused("not_a_file");
-		if (stat.size > MAX_REPORT_BYTES) return refused("too_large");
-		const buffer = Buffer.alloc(MAX_REPORT_BYTES + 1);
+		if (!stat.isFile()) return "not_a_file";
+		if (stat.size > max) return "too_large";
+		const buffer = Buffer.alloc(max + 1);
 		const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-		return parseReport(buffer.subarray(0, bytesRead));
+		return buffer.subarray(0, bytesRead);
 	} catch (error) {
-		if (unreadable(error)) return refused("unreadable");
+		if (unreadable(error)) return "unreadable";
 		throw error;
 	} finally {
 		await handle.close();
 	}
+}
+
+/** Only once the container is gone. A missing report is `done`; any other problem `blocked`. */
+export async function readReport(outDir: string): Promise<Report> {
+	const read = await readOutFile(outDir, "report.json", MAX_REPORT_BYTES);
+	if (read === "missing") return MISSING;
+	return typeof read === "string" ? refused(read) : parseReport(read);
 }

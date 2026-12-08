@@ -1,6 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { spentOf } from "../../src/kernel/model-proxy.ts";
 import {
 	betasAllowed,
 	checkBody,
@@ -211,6 +212,13 @@ describe("meter", () => {
 		});
 	});
 
+	it("counts streamed delta bytes, unless a thinking block started", () => {
+		const delta = { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } };
+		expect(read(sse([START, delta])).streamed).toBe(Buffer.byteLength(JSON.stringify(delta)));
+		const thinking = { type: "content_block_start", content_block: { type: "thinking" } };
+		expect(read(sse([START, thinking, delta])).streamed).toBeUndefined();
+	});
+
 	it("reads a JSON message", () => {
 		const message = {
 			type: "message",
@@ -288,9 +296,14 @@ describe("the proxy", () => {
 	async function proxy(up: string, cap = 1_000_000) {
 		const lines: UsageLine[] = [];
 		const statuses: number[] = [];
-		const emit = (l: ProxyLine) => (l.type === "usage" ? lines.push(l) : statuses.push(l.status));
+		const all: ProxyLine[] = [];
+		const emit = (l: ProxyLine) => {
+			all.push(l);
+			if (l.type === "usage") lines.push(l);
+			if (l.type === "response") statuses.push(l.status);
+		};
 		const server = createProxy({ key: KEY, token: TOKEN, cap, upstream: new URL(up), emit });
-		return { url: await listen(server), lines, statuses };
+		return { url: await listen(server), lines, statuses, all };
 	}
 
 	const call = (url: string, token = TOKEN, part: Record<string, unknown> = {}) =>
@@ -421,6 +434,61 @@ describe("the proxy", () => {
 		expect(lines[0]).toMatchObject({ estimated: true, usage: { output: 1000, input: 10 } });
 	});
 
+	const TEXT = { type: "content_block_start", index: 0, content_block: { type: "text" } };
+	const textDelta = (text: string) => ({
+		type: "content_block_delta",
+		index: 0,
+		delta: { type: "text_delta", text },
+	});
+	const OVERLOADED = { type: "error", error: { type: "overloaded_error" } };
+
+	it("charges a stream the API ends with an error for what it streamed, not max_tokens", async () => {
+		const delta = textDelta("partial answer");
+		const up = await upstream((res) => {
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.end(sse([START, TEXT, delta, OVERLOADED]));
+		});
+		const { url, lines } = await proxy(up.url);
+		await call(url, TOKEN, { max_tokens: 100_000 })
+			.then((r) => r.text())
+			.catch(() => "cut");
+		await vi.waitFor(() => expect(lines).toHaveLength(1));
+		const streamed = Buffer.byteLength(JSON.stringify(delta));
+		expect(lines[0]).toMatchObject({ estimated: true, usage: { output: streamed } });
+	});
+
+	it("charges max_tokens for an error-ended stream that was thinking", async () => {
+		const thinking = { ...TEXT, content_block: { type: "thinking" } };
+		const up = await upstream((res) => {
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.end(sse([START, thinking, textDelta("x"), OVERLOADED]));
+		});
+		const { url, lines } = await proxy(up.url);
+		await call(url, TOKEN, { max_tokens: 1000 })
+			.then((r) => r.text())
+			.catch(() => "cut");
+		await vi.waitFor(() => expect(lines).toHaveLength(1));
+		expect(lines[0]).toMatchObject({ usage: { output: 1000 } });
+	});
+
+	it("reserves each metered request's worst cost before it goes upstream, then settles it once", async () => {
+		let n = 0;
+		const up = await upstream((res) => {
+			n++;
+			if (n === 1) return stream(res);
+			res.writeHead(529, { "content-type": "application/json" });
+			res.end('{"type":"error","error":{"type":"overloaded_error"}}');
+		});
+		const { url, all } = await proxy(up.url);
+		await (await call(url, TOKEN, { max_tokens: 1000 })).text();
+		await (await call(url, TOKEN, { max_tokens: 1000 })).text();
+		const kinds = all.filter((l) => l.type !== "response").map((l) => l.type);
+		expect(kinds).toEqual(["reserve", "usage", "reserve", "usage"]);
+		expect(all[0]).toEqual({ type: "reserve", cost: worstOf(1000) });
+		// An error status is not billed.
+		expect(all.at(-1)).toMatchObject({ type: "usage", cost: 0, estimated: false });
+	});
+
 	it("charges the worst case for a request sent upstream with no answer", async () => {
 		const up = await upstream((_, req) => req.socket.destroy());
 		const { url, lines } = await proxy(up.url);
@@ -481,5 +549,20 @@ describe("the proxy", () => {
 		gone.abort();
 		await vi.waitFor(() => expect(lines).toHaveLength(1));
 		expect(lines[0]).toMatchObject({ estimated: false, usage: { output: 2 } });
+	});
+});
+
+describe("spentOf", () => {
+	const usage = (spent: number) =>
+		({ type: "usage", model: "m", usage: null, cost: 0, estimated: false, spent }) as const;
+	const reserve = (cost: number) => ({ type: "reserve", cost }) as const;
+
+	it("is the last settled total while nothing is in flight", () => {
+		expect(spentOf([])).toBe(0);
+		expect(spentOf([reserve(50), usage(10), reserve(70), usage(25)])).toBe(25);
+	});
+
+	it("counts a request no usage line settled at its worst, as a dead proxy leaves it", () => {
+		expect(spentOf([reserve(50), usage(10), reserve(70)])).toBe(80);
 	});
 });

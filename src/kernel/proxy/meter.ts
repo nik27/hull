@@ -8,6 +8,11 @@ export interface Reading {
 	/** An error before the start is not billed. */
 	readonly started: boolean;
 	readonly errored: boolean;
+	/**
+	 * Bytes of content deltas: an upper bound on the output tokens sent. `undefined` once a thinking
+	 * block started, as thinking is billed in full and streamed summarized.
+	 */
+	readonly streamed: number | undefined;
 }
 
 /** A non-negative integer, or `undefined`. */
@@ -55,6 +60,8 @@ export function meter(contentType: string | undefined) {
 	let complete = false;
 	let broken = false;
 	let errored = false;
+	let streamed = 0;
+	let thinking = false;
 
 	function event(data: string): void {
 		let value: unknown;
@@ -70,7 +77,11 @@ export function meter(contentType: string | undefined) {
 			if (typeof value.message.model === "string") model = value.message.model;
 			merge(usage, value.message.usage);
 		} else if (value.type === "message_delta") merge(usage, value.usage);
-		else if (value.type === "message_stop") complete = true;
+		else if (value.type === "content_block_delta") streamed += Buffer.byteLength(data);
+		else if (value.type === "content_block_start" && isObject(value.content_block)) {
+			const { type } = value.content_block;
+			if (type === "thinking" || type === "redacted_thinking") thinking = true;
+		} else if (value.type === "message_stop") complete = true;
 		else if (value.type === "error") errored = true;
 	}
 
@@ -104,7 +115,14 @@ export function meter(contentType: string | undefined) {
 				}
 			}
 			const read = started && !broken ? usageOf(usage) : undefined;
-			return { model, usage: read, complete: complete && !broken, started, errored };
+			return {
+				model,
+				usage: read,
+				complete: complete && !broken,
+				started,
+				errored,
+				streamed: thinking || broken ? undefined : streamed,
+			};
 		},
 	};
 }

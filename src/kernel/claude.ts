@@ -3,8 +3,21 @@ import { count } from "./proxy/meter.ts";
 
 /** No subagents, skills or web access. */
 export const AGENT_TOOLS = ["Bash", "Edit", "Read", "Write"] as const;
+/** The reviewer may run commands, but nothing it changes is kept. */
+export const REVIEW_TOOLS = ["Bash", "Read"] as const;
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
+
+/** Turns per agent call. The flag is hidden from 2.1.331's help, not gone. */
+export const MAX_TURNS = 200;
+
+/**
+ * The metering proxy with a run token, or (subscription mode) a CONNECT tunnel with the person's
+ * own token.
+ */
+export type ModelAccess =
+	| { readonly kind: "proxy"; readonly baseUrl: string; readonly token: string }
+	| { readonly kind: "tunnel"; readonly proxyUrl: string; readonly oauthToken: string };
 
 export interface Invocation {
 	readonly command: readonly string[];
@@ -21,8 +34,7 @@ export function claudeInvocation(options: {
 	readonly model: string;
 	readonly effort?: Effort;
 	readonly tools: readonly string[];
-	readonly baseUrl: string;
-	readonly token: string;
+	readonly access: ModelAccess;
 }): Invocation {
 	const { prompt, model, effort, tools } = options;
 	if (prompt.trim() === "") throw new Error("the prompt is blank");
@@ -34,12 +46,17 @@ export function claudeInvocation(options: {
 	command.push("--permission-mode", "bypassPermissions");
 	command.push("--setting-sources", "", "--strict-mcp-config");
 	command.push("--tools", tools.join(","), "--no-session-persistence", "--model", model);
+	command.push("--max-turns", String(MAX_TURNS));
 	if (effort !== undefined) command.push("--effort", effort);
+	const { access } = options;
+	const auth =
+		access.kind === "proxy"
+			? { ANTHROPIC_BASE_URL: access.baseUrl, ANTHROPIC_AUTH_TOKEN: access.token }
+			: { HTTPS_PROXY: access.proxyUrl, CLAUDE_CODE_OAUTH_TOKEN: access.oauthToken };
 	return {
 		command,
 		env: {
-			ANTHROPIC_BASE_URL: options.baseUrl,
-			ANTHROPIC_AUTH_TOKEN: options.token,
+			...auth,
 			CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 			// A background command would keep the process open after its result.
 			CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
@@ -49,8 +66,8 @@ export function claudeInvocation(options: {
 }
 
 export interface StreamReport {
-	/** `ok` only for a clean success; `missing` when no result came. */
-	readonly result: "ok" | "error" | "missing";
+	/** `ok` only for a clean success; `missing` when no result came; `turn_cap` at `--max-turns`. */
+	readonly result: "ok" | "turn_cap" | "error" | "missing";
 	readonly text: string;
 	readonly turns?: number;
 	/** Claude Code's estimate, in dollars. The proxy's meter is what counts. */
@@ -70,6 +87,7 @@ export function streamReader() {
 	const decoder = new TextDecoder();
 	let pending = "";
 	let succeeded = false;
+	let turnCap = false;
 	let failed = false;
 	let garbled = false;
 	let report: Omit<StreamReport, "result"> = { text: "" };
@@ -90,6 +108,7 @@ export function streamReader() {
 		// The first error's details stay.
 		if (e.type !== "result" || failed) return;
 		if (e.is_error === false && e.terminal_reason === "completed") succeeded = true;
+		else if (e.subtype === "error_max_turns" && e.terminal_reason === "max_turns") turnCap = true;
 		else failed = true;
 		const turns = count(e.num_turns);
 		const status = count(e.api_error_status);
@@ -115,7 +134,15 @@ export function streamReader() {
 		},
 		finish(): StreamReport {
 			if ((pending + decoder.decode()).trim() !== "") garbled = true;
-			const result = failed ? "error" : garbled || !succeeded ? "missing" : "ok";
+			const result = failed
+				? "error"
+				: garbled
+					? "missing"
+					: turnCap
+						? "turn_cap"
+						: succeeded
+							? "ok"
+							: "missing";
 			return { result, ...report };
 		},
 	};

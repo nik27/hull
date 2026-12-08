@@ -1,5 +1,7 @@
 # Dependencies
 node_modules/
+# pnpm puts its store at the mount root when HOME is on another filesystem (hull setup)
+.pnpm-store/
 
 # Build output
 dist/

@@ -1,8 +1,9 @@
-import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { RUN_ID } from "../../src/kernel/docker/spec.ts";
+import { secretMatcher } from "../../src/kernel/leak.ts";
 import {
 	createRun,
 	EVENTS_FILE,
@@ -52,6 +53,28 @@ describe("createRun", () => {
 		expect(readEvents(home(), record().id).events).toEqual([
 			{ at: "2026-12-08T10:16:00.000Z", step: "setup", text: "2 commands" },
 		]);
+	});
+
+	it("redacts the secret from every string it writes, and says so", () => {
+		const token = "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz";
+		const b64 = Buffer.from(`x${token}`).toString("base64");
+		const files = createRun(home(), record(), secretMatcher(token));
+		expect(files.leaked()).toBe(false);
+		files.update({ spent: 0 });
+		expect(files.leaked()).toBe(false);
+		files.update({
+			detail: `said ${token}`,
+			report: { status: "done", summary: `encoded ${b64}`, assumptions: [token] },
+		});
+		files.event(`step ${token}`, `the env: CLAUDE_CODE_OAUTH_TOKEN=${token}`);
+		expect(files.leaked()).toBe(true);
+		const written = readdirSync(files.dir)
+			.map((name) => readFileSync(path.join(files.dir, name), "utf8"))
+			.join("\n");
+		expect(written).not.toContain(token);
+		expect(written).not.toContain(Buffer.from(token).toString("base64").slice(4, -4));
+		expect(files.record().detail).toBe("said [redacted]");
+		expect(files.clean({ a: [token] })).toEqual({ a: ["[redacted]"] });
 	});
 
 	it("refuses a run that is already there", () => {

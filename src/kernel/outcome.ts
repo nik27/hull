@@ -5,7 +5,8 @@ import type { Failure, NeedsYou, Outcome } from "./store.ts";
 export interface Facts {
 	/** Refused at the cap, or the meter reached it. */
 	readonly spendCapped?: boolean;
-	readonly agent?: "ok" | "failed" | "timeout";
+	/** `turn_cap`: it stopped at `--max-turns`; its work is kept, unverified. */
+	readonly agent?: "ok" | "turn_cap" | "failed" | "timeout";
 	/** The first refused path. */
 	readonly refused?: string | undefined;
 	/** The first path that changes dependencies. */
@@ -34,6 +35,7 @@ const needsYou = (reason: NeedsYou, detail?: string): Decision => ({
  */
 export function decide(facts: Facts): Decision {
 	if (facts.spendCapped) return needsYou("spend_cap");
+	if (facts.agent === "turn_cap") return needsYou("turn_cap");
 	if (facts.agent === "failed") return { outcome: "failed", reason: "agent_failed" };
 	if (facts.agent === "timeout") return { outcome: "failed", reason: "agent_timeout" };
 	if (facts.refused !== undefined) return needsYou("refused_path", facts.refused);
@@ -42,12 +44,6 @@ export function decide(facts: Facts): Decision {
 	if (facts.verifyFailed) return needsYou("verify_red");
 	if (facts.report !== undefined && facts.report !== "done") return needsYou("report_blocked");
 	return { outcome: "delivered" };
-}
-
-/** Verify runs only when it could still change the outcome. */
-export function verifyCounts(facts: Facts): boolean {
-	const { reason } = decide({ ...facts, verifyFailed: false });
-	return reason === undefined || reason === "report_blocked";
 }
 
 export function exitCode(outcome: Outcome | undefined): number {

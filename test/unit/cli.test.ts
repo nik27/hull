@@ -81,7 +81,7 @@ describe("hull run", () => {
 		expect(out).toMatch(/^run \d{8}-\d{6}-[0-9a-f]{4} · cap \$5\.00\n/);
 		expect(out).toContain("setup   1 commands\n");
 		const [task] = tasks;
-		expect(task?.key).toBe(KEY);
+		expect(task?.auth).toEqual({ kind: "api-key", key: KEY });
 		expect(task?.files.record()).toMatchObject({
 			task: "add a test",
 			repo: "/work/repo",
@@ -115,12 +115,51 @@ describe("hull run", () => {
 		}
 	});
 
+	it("runs on a subscription token with its caps and the gap stated, and keeps it out of the files", async () => {
+		const token = "sk-ant-oat01-not-a-real-subscription-token";
+		const given = deps(async (options) => {
+			options.files.event("agent", `echoed ${token}`);
+			return { outcome: "needs_you", reason: "token_leak", detail: token };
+		});
+		const code = await cli(["run", "t", "--auth", "subscription"], {
+			...given,
+			env: { HULL_HOME: home(), CLAUDE_CODE_OAUTH_TOKEN: token },
+		});
+		expect(code).toBe(2);
+		expect(tasks[0]?.auth).toEqual({ kind: "subscription", token });
+		expect(out).toMatch(/· subscription · no dollar cap; wall 60 min, 200 turns per call\n/);
+		expect(err).toMatch(
+			/^warning: the tunnel cannot see inside TLS, so the agent can call the API itself/,
+		);
+		expect(out).toContain("\nsubscription, not metered");
+		expect(out + err).not.toContain(token);
+		const [run] = listRuns(home());
+		expect(run).toMatchObject({ auth: "subscription", capUsd: 0, detail: "[redacted]" });
+		const dir = path.join(runsDir(home()), run?.id ?? "");
+		for (const file of ["run.json", "events.ndjson"]) {
+			expect(readFileSync(path.join(dir, file), "utf8")).not.toContain(token);
+		}
+	});
+
 	it.each<[string, string[], Partial<CliDeps["env"]>, RegExp]>([
 		["no key", ["run", "t"], { ANTHROPIC_API_KEY: undefined }, /needs ANTHROPIC_API_KEY/],
 		["a blank key", ["run", "t"], { ANTHROPIC_API_KEY: " " }, /needs ANTHROPIC_API_KEY/],
 		["an unknown flag", ["run", "t", "--cap", "9"], {}, /Unknown option '--cap'/],
 		["an unknown model", ["run", "t", "--model", "claude-x"], {}, /unknown model; known: claude-/],
 		["an unknown effort", ["run", "t", "--effort", "huge"], {}, /unknown effort; known: low/],
+		["an unknown auth", ["run", "t", "--auth", "oauth"], {}, /unknown auth; known: api-key/],
+		[
+			"a subscription run with no token",
+			["run", "t", "--auth", "subscription"],
+			{},
+			/needs CLAUDE_CODE_OAUTH_TOKEN/,
+		],
+		[
+			"a subscription token too short to scan for",
+			["run", "t", "--auth", "subscription"],
+			{ CLAUDE_CODE_OAUTH_TOKEN: "short" },
+			/needs CLAUDE_CODE_OAUTH_TOKEN/,
+		],
 		["no task", ["run"], {}, /give one task/],
 		["two tasks", ["run", "a", "b"], {}, /give one task/],
 		["a blank task", ["run", " "], {}, /the task is blank/],

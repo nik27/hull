@@ -11,7 +11,9 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { ownerAlive, startOf as psStartOf, type StartOf } from "./docker/owner.ts";
 import type { RunId } from "./docker/spec.ts";
+import type { SecretMatcher } from "./leak.ts";
 import type { Report } from "./report.ts";
+import type { Finding } from "./review.ts";
 
 export type Outcome = "delivered" | "needs_you" | "failed" | "stopped";
 
@@ -21,7 +23,17 @@ export type NeedsYou =
 	| "deps_changed"
 	| "no_change"
 	| "verify_red"
-	| "report_blocked";
+	| "report_blocked"
+	| "turn_cap"
+	| "token_leak"
+	/** A pipeline said delivered for a commit no check passed. */
+	| "unverified"
+	/** Subscription mode: the plan's usage limit (a 429). */
+	| "usage_limit"
+	/** Blocking review findings the fix round did not settle. */
+	| "review_blocking"
+	/** The reviewer left no valid review. */
+	| "review_failed";
 
 export type Failure =
 	| "input_refused"
@@ -32,6 +44,8 @@ export type Failure =
 	| "agent_timeout"
 	| "result_refused"
 	| "run_wall"
+	/** `hull/<id>` no longer pointed where hull left it. */
+	| "branch_moved"
 	/** Derived on read, never written. */
 	| "owner_gone"
 	| "error";
@@ -74,6 +88,8 @@ export interface RunRecord {
 	readonly base?: string;
 	readonly model: string;
 	readonly effort?: string;
+	/** Absent for an API key, metered at the proxy. A subscription run has no dollar cap. */
+	readonly auth?: "subscription";
 	readonly capUsd: number;
 	/** In micro-dollars, as the proxy metered it. */
 	readonly spent: number;
@@ -86,6 +102,8 @@ export interface RunRecord {
 	readonly changed?: readonly string[];
 	readonly changedMore?: number;
 	readonly failed?: CommandFailed;
+	/** The last review, blocking findings first. */
+	readonly review?: { readonly commit: string; readonly findings: readonly Finding[] };
 }
 
 /** `text` may hold untrusted parts. */
@@ -144,28 +162,54 @@ function writeRecord(dir: string, record: RunRecord): void {
 export interface RunFiles {
 	readonly dir: string;
 	readonly record: () => RunRecord;
+	/** Strings that hold the secret are redacted. */
 	update(change: Partial<RunRecord>): RunRecord;
 	event(step: string, text: string, at?: Date): RunEvent;
+	/** `value` with the secret redacted from every string. */
+	clean<T>(value: T): T;
+	/** Whether the secret was ever redacted. */
+	leaked(): boolean;
+	/** What it redacts, if anything. */
+	readonly secret?: SecretMatcher;
 }
 
-/** The run's directory must be new. */
-export function createRun(home: string, record: RunRecord): RunFiles {
+/** The run's directory must be new. With `secret`, nothing holding it is written. */
+export function createRun(home: string, record: RunRecord, secret?: SecretMatcher): RunFiles {
 	const dir = runDir(home, record.id);
+	let leaked = false;
+	const clean = <T>(value: T): T => {
+		if (secret === undefined) return value;
+		if (typeof value === "string") {
+			if (!secret.inText(value)) return value;
+			leaked = true;
+			return secret.redact(value) as T;
+		}
+		if (Array.isArray(value)) return value.map(clean) as T;
+		if (typeof value === "object" && value !== null) {
+			return Object.fromEntries(
+				Object.entries(value).map(([key, item]) => [key, clean(item)]),
+			) as T;
+		}
+		return value;
+	};
 	mkdirSync(runsDir(home), { recursive: true, mode: 0o700 });
 	mkdirSync(dir, { mode: 0o700 });
-	let current = record;
+	let current = clean(record);
 	writeRecord(dir, current);
 	writeFileSync(path.join(dir, EVENTS_FILE), "", { mode: 0o600, flag: "wx" });
 	return {
 		dir,
 		record: () => current,
 		update(change) {
-			current = { ...current, ...change };
+			current = { ...current, ...clean(change) };
 			writeRecord(dir, current);
 			return current;
 		},
+		clean,
+		leaked: () => leaked,
+		...(secret !== undefined && { secret }),
 		event(step, text, at = new Date()) {
-			const event = { at: at.toISOString(), step, text };
+			const event = { at: at.toISOString(), step: clean(step), text: clean(text) };
 			appendFileSync(path.join(dir, EVENTS_FILE), `${JSON.stringify(event)}\n`);
 			return event;
 		},

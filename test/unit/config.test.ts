@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConfigError, parseConfig, readConfig } from "../../src/kernel/config.ts";
@@ -112,5 +112,14 @@ describe("readConfig", () => {
 			writeFileSync(path.join(root, ".hull.json"), " ".repeat(65_537)),
 		);
 		await expect(readConfig(gitRunner(), input)).rejects.toThrow("at most 65536 bytes");
+	});
+});
+
+describe("hull's own .hull.json", () => {
+	it("parses, pinned to the trixie Node base that hull's own setup and verify need", () => {
+		const config = parseConfig(readFileSync(path.join(import.meta.dirname, "../../.hull.json")));
+		expect(config.image).toMatch(/^node:26\.13\.1-trixie@sha256:[0-9a-f]{64}$/);
+		expect(config.setup).toEqual(["pnpm install --frozen-lockfile"]);
+		expect(config.verify).toEqual(["pnpm fast"]);
 	});
 });

@@ -5,6 +5,7 @@ import {
 	AGENT_TOOLS,
 	claudeInvocation,
 	type Effort,
+	type ModelAccess,
 	type StreamReport,
 	streamReader,
 } from "./claude.ts";
@@ -27,8 +28,8 @@ export interface AgentOptions {
 	readonly input: Input;
 	readonly snapshot: Snapshot;
 	readonly networks: RunNetworks;
-	/** The token is worth nothing outside this proxy. */
-	readonly proxy: { readonly baseUrl: string; readonly token: string };
+	/** A run token worth nothing outside its proxy, or the subscription token through the tunnel. */
+	readonly access: ModelAccess;
 	readonly user: { readonly uid: number; readonly gid: number };
 	readonly prompt: string;
 	readonly model: string;
@@ -36,6 +37,10 @@ export interface AgentOptions {
 	/** Absolute. */
 	readonly root: string;
 	readonly wallSeconds?: number;
+	/** Where the work starts; the base when not given. */
+	readonly commit?: string;
+	/** `AGENT_TOOLS` when not given. */
+	readonly tools?: readonly string[];
 }
 
 /** The caller removes `dir` (which holds `work`) with `removeTree`. */
@@ -43,6 +48,8 @@ export interface AgentRun {
 	readonly dir: string;
 	/** No container has it mounted any more. */
 	readonly work: string;
+	/** What it wrote to `/hull/out`; read only with `readOutFile`. */
+	readonly out: string;
 	readonly exit: ContainerExit;
 	readonly stream: StreamReport;
 	/** Untrusted. */
@@ -51,12 +58,12 @@ export interface AgentRun {
 }
 
 /**
- * Sealed: reaches only the run's proxy and holds the run token, never the key. Its work is read
+ * Sealed: reaches only the run's peer, and never holds the key. Its work is read
  * only after its container is gone.
  */
 export async function runAgent(options: AgentOptions): Promise<AgentRun> {
 	const { docker } = options;
-	const { dir, work, home } = await freshCopy(options, "agent-", options.snapshot);
+	const { dir, work, home } = await freshCopy(options, "agent-", options.snapshot, options.commit);
 	try {
 		const out = path.join(dir, "out");
 		mkdirSync(out, { mode: 0o700 });
@@ -64,9 +71,8 @@ export async function runAgent(options: AgentOptions): Promise<AgentRun> {
 			prompt: options.prompt,
 			model: options.model,
 			...(options.effort !== undefined && { effort: options.effort }),
-			tools: AGENT_TOOLS,
-			baseUrl: options.proxy.baseUrl,
-			token: options.proxy.token,
+			tools: options.tools ?? AGENT_TOOLS,
+			access: options.access,
 		});
 		const container = await docker.start(
 			stepSpec({
@@ -91,7 +97,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentRun> {
 		// Removed, not only ended, before anything it wrote is read.
 		await container.kill();
 		const report = await readReport(out);
-		return { dir, work, exit, stream: reader.finish(), stderrTail: stderr(), report };
+		return { dir, work, out, exit, stream: reader.finish(), stderrTail: stderr(), report };
 	} catch (error) {
 		removeTree(dir);
 		throw error;

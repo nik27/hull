@@ -68,6 +68,29 @@ describe("renderRun", () => {
 		expect(text.match(/^outcome/gm)).toHaveLength(1);
 	});
 
+	it("shows the review's findings, blocking first, set apart", () => {
+		const reviewed = renderRun({
+			...ended,
+			review: {
+				commit: "0123456789abcdef",
+				findings: [
+					{
+						severity: "blocking",
+						title: `off by one${HOSTILE}`,
+						detail: "loop",
+						path: "a.ts",
+						line: 3,
+					},
+					{ severity: "non_blocking", title: "naming", detail: "n" },
+				],
+			},
+		});
+		expect(reviewed).toContain("review    2 findings, 1 blocking, on 0123456789ab\n");
+		expect(reviewed).toContain("  blocking a.ts:3\n    │ off by oneabcdef31mg\n    │ loop\n");
+		expect(reviewed).toContain("  note\n    │ naming\n    │ n\n");
+		expect(reviewed).not.toMatch(UNSAFE);
+	});
+
 	it("marks only a delivered branch as verified", () => {
 		const { reason: _, ...rest } = ended;
 		const delivered = renderRun({ ...rest, outcome: "delivered" });
@@ -85,6 +108,12 @@ describe("renderList and renderEvent", () => {
 		expect(lines[1]).toContain(`${"x".repeat(59)}…`);
 		expect(text).not.toMatch(UNSAFE);
 		expect(renderList([])).toBe("no runs\n");
+	});
+
+	it("shows no dollar spend for a subscription run", () => {
+		const sub = record({ state: "ended", outcome: "delivered", auth: "subscription", capUsd: 0 });
+		expect(renderList([sub])).toMatch(/delivered {2}\s*— {2}add a test/);
+		expect(renderRun(sub)).toContain("\nspend     subscription, not metered\n");
 	});
 
 	it("prints an event on one line", () => {

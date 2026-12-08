@@ -134,10 +134,14 @@ export async function setUp(options: CheckOptions, commands: string[]): Promise<
 }
 
 export interface Target {
-	readonly kind: "tcp" | "udp" | "connect" | "hello" | "lookup";
+	readonly kind: "tcp" | "udp" | "connect" | "hello" | "lookup" | "tunnel";
 	readonly host: string;
 	readonly port?: number;
 	readonly nonce?: string;
+	/** `tunnel`: the request head sent. */
+	readonly request?: string;
+	/** `tunnel`: then a TLS handshake for this name. */
+	readonly servername?: string;
 }
 
 export interface Probed {
