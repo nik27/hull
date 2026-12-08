@@ -425,10 +425,10 @@ describe("hull run --pipeline", () => {
 	});
 
 	it("refuses an unknown name before a run is created", async () => {
-		for (const name of ["bugfix", "toString", "__proto__"]) {
+		for (const name of ["nonesuch", "toString", "__proto__"]) {
 			expect(await cli(["run", "x", "--pipeline", name], ends({}))).toBe(1);
 		}
-		expect(err).toContain("unknown pipeline; known: default");
+		expect(err).toContain("unknown pipeline; known: default, bugfix");
 		expect(tasks).toEqual([]);
 		expect(existsSync(runsDir(home()))).toBe(false);
 	});
