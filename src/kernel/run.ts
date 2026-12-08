@@ -16,7 +16,7 @@ import type { Docker } from "./docker/docker.ts";
 import type { Git } from "./git.ts";
 import { agentImage, proxyImage } from "./image.ts";
 import type { Decision } from "./outcome.ts";
-import { type Delivery, type Pipeline, runPipeline } from "./pipeline.ts";
+import { type Pipeline, runPipeline } from "./pipeline.ts";
 import { ResultRefusal } from "./result.ts";
 import { removeTree } from "./snapshot.ts";
 import { type RunEvent, type RunFiles, type RunRecord, SCRATCH_DIR } from "./store.ts";
@@ -46,7 +46,6 @@ export interface TaskOptions {
 	readonly infraBackoffMs?: number;
 	/** The default pipeline when not given. */
 	readonly pipeline?: Pipeline;
-	readonly delivery?: Delivery;
 	/** Image ids; built when not given. */
 	readonly images?: { readonly agent: string; readonly proxy: string };
 	readonly onEvent?: (event: RunEvent) => void;
@@ -209,7 +208,7 @@ async function steps(
 	});
 	let settled: Decision | undefined;
 	try {
-		settled = await runPipeline(ctx, options.pipeline ?? defaultPipeline, state, options.delivery);
+		settled = await runPipeline(ctx, options.pipeline ?? defaultPipeline, state);
 	} finally {
 		// A run that verified a commit never ends on an unverified one.
 		if (settled === undefined) await restore().catch(() => {});

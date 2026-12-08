@@ -12,8 +12,9 @@ import {
 	type RunRecord,
 	runsDir,
 } from "../../src/kernel/store.ts";
+import { deliveredRun, fakeSite, githubLike, PR } from "./support/github.ts";
 import { record } from "./support/record.ts";
-import { tempDir } from "./support/repo.ts";
+import { sh, tempDir } from "./support/repo.ts";
 
 const KEY = "sk-ant-api03-not-a-real-key";
 const home = tempDir("hull-cli-");
@@ -64,6 +65,11 @@ function deps(
 		pid: 123,
 		user: { uid: 501, gid: 20 },
 		doctor: () => 0,
+		github: {
+			api: "https://api.invalid",
+			fetch: () => Promise.reject(new Error("no network")),
+			remote: () => "https://git.invalid/x.git",
+		},
 		...more,
 	};
 }
@@ -297,6 +303,100 @@ describe("hull stop", () => {
 		made({ state: "ended", outcome: "delivered" });
 		expect(await cli(["stop", "20261208-101500-ab12"], ends({}))).toBe(1);
 		expect(killed).toEqual([]);
+	});
+});
+
+describe("delivery as a pull request", () => {
+	const GH = "github_pat_11AAAA0000000000000000_notarealtoken";
+
+	/** A source on github.com/o/r with a bare stand-in; the fake run delivers `hull/<id>` there. */
+	let made = 0;
+	function github(answer = githubLike(), env: Record<string, string> = { GH_TOKEN: GH }) {
+		made += 1;
+		const { source, bare, base, commit } = deliveredRun(path.join(home(), `gh${made}`));
+		const fake = fakeSite(bare, answer);
+		const delivered = deps(
+			async (options) => {
+				const branch = `hull/${options.files.record().id}`;
+				sh(source, "branch", branch, commit);
+				return { outcome: "delivered", base, commit, branch };
+			},
+			{ cwd: source, github: fake.site },
+		);
+		return {
+			source,
+			bare,
+			calls: fake.calls,
+			deps: { ...delivered, env: { ...delivered.env, ...env } },
+		};
+	}
+
+	const runs = () => listRuns(path.join(home(), "home2"));
+
+	it("opens a draft PR after a delivered run, and hull deliver finds the same one", async () => {
+		const { deps: cliDeps, bare } = github();
+		const env = { ...cliDeps.env, HULL_HOME: path.join(home(), "home2") };
+		expect(await cli(["run", "add b", "--deliver", "github"], { ...cliDeps, env })).toBe(0);
+		expect(out).toContain(`pull request ${PR.html_url} (draft)`);
+		const [run] = runs();
+		expect(run?.delivery).toMatchObject({ to: "github", base: "main", number: 7 });
+		expect(sh(bare, "for-each-ref", "--format=%(refname)", "refs/heads/hull")).toBe(
+			`refs/heads/${run?.branch}`,
+		);
+		out = "";
+		expect(await cli(["deliver", run?.id ?? ""], { ...cliDeps, env })).toBe(0);
+		expect(out).toBe(`pull request ${PR.html_url} (draft)\n`);
+	});
+
+	it("keeps the run delivered when the PR fails, exits 2 and says how to try again", async () => {
+		const { deps: cliDeps } = github((call) =>
+			call.method === "POST" ? [500, undefined] : githubLike()(call),
+		);
+		const env = { ...cliDeps.env, HULL_HOME: path.join(home(), "home2") };
+		expect(await cli(["run", "add b", "--deliver", "github"], { ...cliDeps, env })).toBe(2);
+		const [run] = runs();
+		expect(run?.outcome).toBe("delivered");
+		expect(err).toContain(
+			`pull request failed: GitHub answered 500\ntry again: hull deliver ${run?.id}`,
+		);
+	});
+
+	it("starts no run without a token, off github.com, or from a commit GitHub lacks", async () => {
+		const none = github(githubLike(), {});
+		const env = { ...none.deps.env, HULL_HOME: path.join(home(), "home2") };
+		delete (env as Record<string, string | undefined>).GH_TOKEN;
+		expect(await cli(["run", "x", "--deliver", "github"], { ...none.deps, env })).toBe(1);
+		expect(err).toContain("needs GH_TOKEN or GITHUB_TOKEN");
+		const { deps: cliDeps, source } = github();
+		const with2 = { ...cliDeps.env, HULL_HOME: path.join(home(), "home2") };
+		expect(await cli(["run", "x", "--deliver", "github"], { ...cliDeps, env: with2 })).toBe(0);
+		sh(source, "commit", "--quiet", "--allow-empty", "-m", "unpushed");
+		expect(await cli(["run", "x", "--deliver", "github"], { ...cliDeps, env: with2 })).toBe(1);
+		expect(err).toContain("push it first");
+		sh(source, "remote", "set-url", "origin", "git@gitlab.com:o/r.git");
+		expect(await cli(["run", "x", "--deliver", "github"], { ...cliDeps, env: with2 })).toBe(1);
+		expect(err).toContain("origin is not a github.com repository");
+		expect(tasks).toHaveLength(1);
+	});
+
+	it("refuses cleanly when GitHub's git endpoint cannot be read", async () => {
+		const { deps: cliDeps, bare } = github();
+		rmSync(bare, { recursive: true });
+		const env = { ...cliDeps.env, HULL_HOME: path.join(home(), "home2") };
+		const code = await cli(["run", "x", "--deliver", "github", "--base", "main"], {
+			...cliDeps,
+			env,
+		});
+		expect(code).toBe(1);
+		expect(err).toContain("hull run --deliver github: reading the remote branch failed");
+		expect(tasks).toEqual([]);
+	});
+
+	it("refuses an unknown delivery, and --base without a PR", async () => {
+		expect(await cli(["run", "x", "--deliver", "gitlab"], ends({}))).toBe(1);
+		expect(err).toContain("unknown delivery; known: branch, github");
+		expect(await cli(["run", "x", "--base", "main"], ends({}))).toBe(1);
+		expect(tasks).toEqual([]);
 	});
 });
 

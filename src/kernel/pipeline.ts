@@ -2,7 +2,7 @@ import type { Effort } from "./claude.ts";
 import type { Decision } from "./outcome.ts";
 import type { Report } from "./report.ts";
 import type { Finding } from "./review.ts";
-import type { CommandFailed } from "./store.ts";
+import type { CommandFailed, RunRecord } from "./store.ts";
 
 /** What a pipeline asks of one agent call. */
 export interface AgentCall {
@@ -76,24 +76,22 @@ export type Step<I, O> = (ctx: RunContext, input: I) => Promise<O>;
 /** Ordinary async code. The kernel settles what it returns (see `settle`). */
 export type Pipeline = (ctx: RunContext) => Promise<Decision>;
 
-export interface Delivered {
-	readonly branch: string;
+/** A PR's text. The kernel scans both before anything is pushed. */
+export interface PullRequestText {
+	readonly title: string;
+	readonly body: string;
 }
 
-/** Gets only a result the kernel built and verified. */
+/**
+ * What happens to a delivered run, after it ended. Without `pullRequest` the result is `hull/<id>`
+ * in the repo. With it, the kernel pushes the branch to GitHub and opens a draft PR with this text:
+ * the module never holds the token, the commit or the push.
+ */
 export interface Delivery {
 	readonly name: string;
-	deliver(
-		ctx: RunContext,
-		result: { readonly commit: string; readonly branch: string },
-	): Promise<Delivered>;
+	/** Agent text in the record is untrusted: fence it (`codeBlock`). */
+	pullRequest?(run: RunRecord): PullRequestText;
 }
-
-/** The kernel wrote `hull/<id>` before verify; delivering is naming it. */
-export const branchDelivery: Delivery = {
-	name: "branch",
-	deliver: async (_, result) => ({ branch: result.branch }),
-};
 
 /** `agent()` or `check()` after the kernel ended the run. */
 export class RunEnded extends Error {
@@ -136,7 +134,6 @@ export async function runPipeline(
 	ctx: RunContext,
 	pipeline: Pipeline,
 	state: () => KernelState,
-	delivery: Delivery = branchDelivery,
 ): Promise<Decision> {
 	let returned: Decision;
 	try {
@@ -146,10 +143,5 @@ export async function runPipeline(
 		if (ended !== undefined && !ctx.signal.aborted) return ended;
 		throw error;
 	}
-	const settled = settle(returned, state());
-	const { head, branch } = state();
-	if (settled.outcome === "delivered" && head !== undefined && branch !== undefined) {
-		await delivery.deliver(ctx, { commit: head, branch });
-	}
-	return settled;
+	return settle(returned, state());
 }

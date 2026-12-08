@@ -104,6 +104,20 @@ export interface RunRecord {
 	readonly failed?: CommandFailed;
 	/** The last review, blocking findings first. */
 	readonly review?: { readonly commit: string; readonly findings: readonly Finding[] };
+	/** The last delivery as a pull request, written after the run ended. */
+	readonly delivery?: PullRequestDelivery;
+}
+
+export interface PullRequestDelivery {
+	/** The delivery's name. */
+	readonly to: string;
+	readonly at: string;
+	readonly base?: string;
+	readonly url?: string;
+	readonly number?: number;
+	readonly draft?: boolean;
+	/** Why it failed; the run stays delivered. */
+	readonly error?: string;
 }
 
 /** `text` may hold untrusted parts. */
@@ -248,6 +262,16 @@ export function readRecord(home: string, id: string): RunRecord | undefined {
 		throw error;
 	}
 	return parseRecord(text);
+}
+
+/** Changes an ended run's record; only delivery does, after the run. */
+export function updateEnded(home: string, id: string, change: Partial<RunRecord>): RunRecord {
+	const record = readRecord(home, id);
+	if (record === undefined) throw new UnknownRun(id);
+	if (record.state !== "ended") throw new Error(`run ${id} has not ended`);
+	const updated = { ...record, ...change };
+	writeRecord(runDir(home, id), updated);
+	return updated;
 }
 
 /** Newest first; unreadable runs left out. */

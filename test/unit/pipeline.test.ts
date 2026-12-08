@@ -6,7 +6,6 @@ import {
 	type AgentCall,
 	type AgentResult,
 	type CheckResult,
-	type Delivery,
 	type KernelState,
 	type ReviewResult,
 	type RunContext,
@@ -70,24 +69,6 @@ describe("runPipeline", () => {
 		};
 		await expect(runPipeline(ctx(), boom, () => ({}))).rejects.toThrow("boom");
 		await expect(runPipeline(ctx(true), boom, () => ({ ended }))).rejects.toThrow("boom");
-	});
-
-	it("hands only a settled delivered result to the delivery", async () => {
-		const given: unknown[] = [];
-		const delivery: Delivery = {
-			name: "spy",
-			deliver: async (_, result) => {
-				given.push(result);
-				return { branch: result.branch };
-			},
-		};
-		const pipeline = async () => DELIVERED;
-		await runPipeline(ctx(), pipeline, () => ({ ...VERIFIED, passed: "c1" }), delivery);
-		expect(given).toEqual([]);
-		await expect(runPipeline(ctx(), pipeline, () => VERIFIED, delivery)).resolves.toEqual(
-			DELIVERED,
-		);
-		expect(given).toEqual([{ commit: "c2", branch: "hull/x" }]);
 	});
 });
 

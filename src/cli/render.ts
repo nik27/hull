@@ -88,6 +88,14 @@ export function renderRun(record: RunRecord): string {
 	lines.push(`model     ${oneLine(record.model)}${effort}`);
 	const branch = branchText(record);
 	if (branch !== undefined) lines.push(`branch    ${branch}`);
+	const pr = record.delivery;
+	if (pr?.url !== undefined) {
+		lines.push(`pr        ${oneLine(pr.url)}${pr.draft ? " (draft)" : ""}`);
+	}
+	if (pr?.error !== undefined) {
+		const label = pr.url === undefined ? "pr        " : "          ";
+		lines.push(`${label}failed; hull deliver ${record.id} tries again`, ...block(pr.error));
+	}
 	let spend =
 		record.auth === "subscription"
 			? "spend     subscription, not metered"
