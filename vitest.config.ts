@@ -22,6 +22,16 @@ export default defineConfig({
 					fileParallelism: false,
 				},
 			},
+			{
+				test: {
+					// Paid: run by hand with a real key, `pnpm live`.
+					name: "live",
+					include: ["test/live/**/*.live.test.ts"],
+					globalSetup: ["test/int/global-setup.ts"],
+					testTimeout: 300_000,
+					hookTimeout: 900_000,
+				},
+			},
 		],
 	},
 });

@@ -27,11 +27,11 @@ export async function buildImage(
 	builder: DockerRunner,
 	base: string,
 	context: string = AGENT_CONTEXT,
+	file: string = path.join(context, "Containerfile"),
 ): Promise<string> {
 	const dir = mkdtempSync(path.join(tmpdir(), "hull-image-"));
 	try {
 		const idFile = path.join(dir, "id");
-		const file = path.join(context, "Containerfile");
 		const args = ["build", "--file", file, "--build-arg", `BASE=${base}`, "--iidfile", idFile];
 		// Fixed timestamps and no provenance (which records the build): an unchanged layer is then
 		// the same image, not a new one per run.
@@ -47,4 +47,15 @@ export async function buildImage(
 export function agentImage(builder: DockerRunner, base: string = DEFAULT_BASE): Promise<string> {
 	assertPinned(base);
 	return buildImage(builder, base);
+}
+
+/** The model proxy's image: the pinned Node base and the files of `src/kernel/proxy`. */
+export function proxyImage(builder: DockerRunner): Promise<string> {
+	const context = path.join(import.meta.dirname, "proxy");
+	return buildImage(
+		builder,
+		DEFAULT_BASE,
+		context,
+		path.join(import.meta.dirname, "../../image/proxy/Containerfile"),
+	);
 }

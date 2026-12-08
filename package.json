@@ -13,7 +13,8 @@
 	"scripts": {
 		"hull": "node src/cli/main.ts",
 		"fast": "biome ci . && tsc -p . && vitest run --project unit",
-		"verify": "pnpm fast && vitest run --project int"
+		"verify": "pnpm fast && vitest run --project int",
+		"live": "vitest run --project live"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.9",

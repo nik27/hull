@@ -5,15 +5,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { inject } from "vitest";
 import { dockerEnv } from "../../../src/kernel/docker/cli.ts";
-import { type Container, docker } from "../../../src/kernel/docker/docker.ts";
+import { docker } from "../../../src/kernel/docker/docker.ts";
 import { ownerOf } from "../../../src/kernel/docker/owner.ts";
-import {
-	createRunNetworks,
-	PEER_PORT,
-	peerAttachments,
-	type RunNetworks,
-} from "../../../src/kernel/docker/peer.ts";
+import { createRunNetworks, type RunNetworks } from "../../../src/kernel/docker/peer.ts";
 import type { ContainerSpec, Network, RunId } from "../../../src/kernel/docker/spec.ts";
+import { type RunProxy, startProxy } from "../../../src/kernel/model-proxy.ts";
 
 export const ENV = dockerEnv(process.env);
 export const host = docker({ env: ENV });
@@ -53,35 +49,21 @@ export function agentSpec(run: RunId, part: Partial<ContainerSpec> = {}): Contai
 	};
 }
 
-/** Resolves once the container has printed `up`. */
-function whenUp(container: Container): Promise<void> {
-	return new Promise((resolve, reject) => {
-		let text = "";
-		const timer = setTimeout(() => reject(new Error(`never up: ${text}`)), 20_000);
-		container.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-			text += chunk;
-			if (text.includes("up")) {
-				clearTimeout(timer);
-				resolve();
-			}
-		});
-		container.exit.then(({ code }) => reject(new Error(`exited ${code}: ${text}`)));
-	});
-}
+/** A key that is no key: the API refuses it, and nothing is charged. */
+export const FAKE_KEY = `sk-ant-api03-hull-test-${randomUUID()}`;
 
-/** A run's networks, with a stand-in for the proxy at the peer's address. */
-export async function startStubPeer(run: RunId): Promise<RunNetworks> {
+/** A run's networks, with its model proxy at the peer's address. */
+export async function startPeer(run: RunId): Promise<RunNetworks & { proxy: RunProxy }> {
 	const networks = await createRunNetworks(host, run);
-	const peer = await host.start(
-		agentSpec(run, {
-			role: "peer",
-			command: ["node", "/s.mjs", networks.peerIp, String(PEER_PORT)],
-			mounts: [{ host: support("stub-peer.mjs"), container: "/s.mjs", readOnly: true }],
-			networks: peerAttachments(networks),
-		}),
-	);
-	await whenUp(peer);
-	return networks;
+	const proxy = await startProxy(host, {
+		run,
+		image: inject("proxyImageId"),
+		networks,
+		key: FAKE_KEY,
+		capUsd: 1,
+		wallSeconds: 600,
+	});
+	return { ...networks, proxy };
 }
 
 /** Runs a support script in a sealed container to its end and parses what it printed. */

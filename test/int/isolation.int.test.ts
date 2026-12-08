@@ -13,12 +13,12 @@ import {
 	plantOnHost,
 	probeFrom,
 	runScript,
-	startStubPeer,
+	startPeer,
 	type Target,
 } from "./support/containers.ts";
 
 // Every target is tried twice: from a sealed container, and from a twin that shows the same probe
-// can succeed. The peer here is a stand-in for the proxy, at the proxy's address and port.
+// can succeed. The peer is the run's model proxy.
 
 let run: RunId;
 let otherRun: RunId;
@@ -30,7 +30,7 @@ let local: Awaited<ReturnType<typeof plantInProcess>>;
 beforeAll(async () => {
 	run = newRun();
 	otherRun = newRun();
-	[peer, otherPeer] = await Promise.all([startStubPeer(run), startStubPeer(otherRun)]);
+	[peer, otherPeer] = await Promise.all([startPeer(run), startPeer(otherRun)]);
 	planted = await plantOnHost(run);
 	local = await plantInProcess();
 });
