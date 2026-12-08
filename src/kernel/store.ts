@@ -1,24 +1,20 @@
 import { randomBytes } from "node:crypto";
 import {
 	appendFileSync,
-	closeSync,
 	mkdirSync,
-	openSync,
 	readdirSync,
 	readFileSync,
-	readSync,
 	renameSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { startOf as psStartOf, type StartOf } from "./docker/owner.ts";
+import { ownerAlive, startOf as psStartOf, type StartOf } from "./docker/owner.ts";
 import type { RunId } from "./docker/spec.ts";
 import type { Report } from "./report.ts";
 
 export type Outcome = "delivered" | "needs_you" | "failed" | "stopped";
 
-/** Why a run ended `needs_you`. */
 export type NeedsYou =
 	| "spend_cap"
 	| "refused_path"
@@ -27,7 +23,6 @@ export type NeedsYou =
 	| "verify_red"
 	| "report_blocked";
 
-/** Why a run ended `failed`. */
 export type Failure =
 	| "input_refused"
 	| "config"
@@ -37,7 +32,7 @@ export type Failure =
 	| "agent_timeout"
 	| "result_refused"
 	| "run_wall"
-	/** Owned by a process that is gone. Only ever read, never written. */
+	/** Derived on read, never written. */
 	| "owner_gone"
 	| "error";
 
@@ -52,7 +47,7 @@ export interface CommandFailed {
 	readonly stderrTail: string;
 }
 
-/** In tokens, summed over the run's metered requests. */
+/** Summed over the run's metered requests. */
 export interface Tokens {
 	readonly input: number;
 	readonly output: number;
@@ -60,7 +55,7 @@ export interface Tokens {
 	readonly cacheWrite: number;
 }
 
-/** `run.json`. Written by the run's own process only. Holds no key or token. */
+/** `run.json`. Written only by the run's own process. Holds no key or token. */
 export interface RunRecord {
 	readonly id: RunId;
 	readonly state: "running" | "ended";
@@ -93,7 +88,7 @@ export interface RunRecord {
 	readonly failed?: CommandFailed;
 }
 
-/** One line of `events.ndjson`. The text may hold untrusted parts. */
+/** `text` may hold untrusted parts. */
 export interface RunEvent {
 	readonly at: string;
 	readonly step: string;
@@ -102,9 +97,9 @@ export interface RunEvent {
 
 export const RUN_FILE = "run.json";
 export const EVENTS_FILE = "events.ndjson";
-/** What a run makes and removes again: copies, the host's repository. */
+/** Copies and the host repository; removed after the run. */
 export const SCRATCH_DIR = "scratch";
-/** A run id of `newRunId`. Read ids are checked against it, so none walks out of the store. */
+/** Ids read in are checked against it, so none walks out of the store. */
 const ID = /^\d{8}-\d{6}-[0-9a-f]{4}$/;
 
 /** `~/.hull`, or `HULL_HOME`. */
@@ -116,7 +111,7 @@ export function hullHome(env: Readonly<Record<string, string | undefined>>): str
 
 export const runsDir = (home: string): string => path.join(home, "runs");
 
-/** `YYYYMMDD-HHMMSS-xxxx` in UTC: sorts by start, and is a valid branch name and run id. */
+/** `YYYYMMDD-HHMMSS-xxxx` UTC: sorts by start, and is a valid branch name. */
 export function newRunId(now: Date = new Date(), random: Uint8Array = randomBytes(2)): RunId {
 	const stamp = now.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
 	return `${stamp}-${Buffer.from(random.subarray(0, 2)).toString("hex")}`;
@@ -131,19 +126,21 @@ export class UnknownRun extends Error {
 	}
 }
 
+const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
+
 function runDir(home: string, id: string): string {
 	if (!isRunId(id)) throw new UnknownRun(id);
 	return path.join(runsDir(home), id);
 }
 
-/** Replaces `run.json` whole, so a reader sees the old record or the new one. */
+/** Rename, so a reader sees the old record or the new one. */
 function writeRecord(dir: string, record: RunRecord): void {
 	const temporary = path.join(dir, `.${RUN_FILE}.${process.pid}`);
 	writeFileSync(temporary, `${JSON.stringify(record, null, "\t")}\n`, { mode: 0o600 });
 	renameSync(temporary, path.join(dir, RUN_FILE));
 }
 
-/** A run's files, written by the one process that runs it. */
+/** Written only by the process that runs it. */
 export interface RunFiles {
 	readonly dir: string;
 	readonly record: () => RunRecord;
@@ -151,7 +148,7 @@ export interface RunFiles {
 	event(step: string, text: string, at?: Date): RunEvent;
 }
 
-/** Makes the run's directory, which must be new, and its first record. */
+/** The run's directory must be new. */
 export function createRun(home: string, record: RunRecord): RunFiles {
 	const dir = runDir(home, record.id);
 	mkdirSync(runsDir(home), { recursive: true, mode: 0o700 });
@@ -190,37 +187,32 @@ function parseRecord(text: string): RunRecord | undefined {
 	}
 }
 
-/**
- * The record as it stands: a run still marked running whose process is gone failed. The file is
- * left as it is; only its own process writes it.
- */
+/** A running record whose process is gone reads as failed; the file stays as its owner wrote it. */
 export function settled(record: RunRecord, start: StartOf = psStartOf): RunRecord {
 	if (record.state !== "running") return record;
-	const match = /^([1-9]\d*)\.([0-9a-f]+)$/.exec(record.owner);
-	if (match && start(Number(match[1])) === match[2]) return record;
+	// An owner that is no `pid.start` counts as gone.
+	if (ownerAlive(record.owner, start)) return record;
 	return { ...record, state: "ended", outcome: "failed", reason: "owner_gone" };
 }
 
-/** The run's record as written, or `undefined` when there is none. */
 export function readRecord(home: string, id: string): RunRecord | undefined {
 	let text: string;
 	try {
 		text = readFileSync(path.join(runDir(home, id), RUN_FILE), "utf8");
 	} catch (error) {
-		if (error instanceof UnknownRun) return undefined;
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		if (error instanceof UnknownRun || isMissing(error)) return undefined;
 		throw error;
 	}
 	return parseRecord(text);
 }
 
-/** Every readable run, newest first. */
+/** Newest first; unreadable runs left out. */
 export function listRuns(home: string): RunRecord[] {
 	let names: string[];
 	try {
 		names = readdirSync(runsDir(home));
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		if (isMissing(error)) return [];
 		throw error;
 	}
 	return names
@@ -230,33 +222,20 @@ export function listRuns(home: string): RunRecord[] {
 		.flatMap((id) => readRecord(home, id) ?? []);
 }
 
-/** Events from byte `offset` on, and where the next read starts. A cut last line waits. */
+/** From byte `offset`. A cut last line waits for the next read. */
 export function readEvents(
 	home: string,
 	id: string,
 	offset = 0,
 ): { events: RunEvent[]; next: number } {
 	const file = path.join(runDir(home, id), EVENTS_FILE);
-	let fd: number;
+	let bytes: Buffer;
 	try {
-		fd = openSync(file, "r");
+		bytes = readFileSync(file).subarray(offset);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { events: [], next: offset };
+		if (isMissing(error)) return { events: [], next: offset };
 		throw error;
 	}
-	const chunks: Buffer[] = [];
-	try {
-		const buffer = Buffer.alloc(64 * 1024);
-		for (let at = offset; ; ) {
-			const read = readSync(fd, buffer, 0, buffer.length, at);
-			if (read === 0) break;
-			chunks.push(Buffer.from(buffer.subarray(0, read)));
-			at += read;
-		}
-	} finally {
-		closeSync(fd);
-	}
-	const bytes = Buffer.concat(chunks);
 	const end = bytes.lastIndexOf(10) + 1;
 	const events = bytes
 		.subarray(0, end)

@@ -8,9 +8,8 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { dependencyChange } from "../../src/kernel/deps.ts";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { BUILT_IN_REFUSED, globMatcher, refusedPath } from "../../src/kernel/refused.ts";
@@ -22,26 +21,35 @@ import {
 	scan,
 } from "../../src/kernel/result.ts";
 import type { Snapshot } from "../../src/kernel/snapshot.ts";
-import { checkout, type Input, takeInput } from "../../src/kernel/workspace.ts";
-import { makeRepo, sh, writeFiles } from "./support/repo.ts";
+import { checkout, type Input } from "../../src/kernel/workspace.ts";
+import { makeRepo, sh, takeHead, tempDir, writeFiles } from "./support/repo.ts";
 
 const git = gitRunner();
-let dir: string;
+const dir = tempDir("hull-result-");
 let work: string;
 let input: Input;
 let snapshot: Snapshot;
 const AT = new Date("2026-12-08T12:00:00Z");
 
+/** `links` maps path to target. */
 async function start(
 	files: Record<string, string>,
 	paths: string[] = [],
 	executable: string[] = [],
+	links: Record<string, string> = {},
 ) {
-	const source = makeRepo(path.join(dir, "src"), files);
-	input = await takeInput(git, { source, ref: "HEAD", hostGit: path.join(dir, "host.git") });
-	work = path.join(dir, "work");
+	const at = mkdtempSync(path.join(dir(), "base-"));
+	const source = makeRepo(path.join(at, "src"), (root) => {
+		writeFiles(root, files);
+		for (const [link, target] of Object.entries(links)) {
+			mkdirSync(path.dirname(path.join(root, link)), { recursive: true });
+			symlinkSync(target, path.join(root, link));
+		}
+	});
+	input = await takeHead(at, source);
+	work = path.join(at, "work");
 	await checkout(git, input, work);
-	snapshot = { work: path.join(dir, "setup"), home: path.join(dir, "home"), paths, executable };
+	snapshot = { work: path.join(at, "setup"), home: path.join(at, "home"), paths, executable };
 }
 
 const make = () => makeResult(git, { input, snapshot, work, title: "add a test\nmore", at: AT });
@@ -56,11 +64,6 @@ async function reason(promise: Promise<unknown>): Promise<string> {
 	if (!(error instanceof ResultRefusal)) throw error;
 	return error.reason;
 }
-
-beforeEach(() => {
-	dir = mkdtempSync(path.join(tmpdir(), "hull-result-"));
-});
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("makeResult", () => {
 	it("commits the files on the base, by a fixed identity, with the task's first line", async () => {
@@ -91,7 +94,7 @@ describe("makeResult", () => {
 		sh(work, "commit", "--quiet", "-m", "agent's own");
 		writeFileSync(path.join(work, ".git", "info", "exclude"), "a.txt\n");
 		sh(work, "config", "core.hooksPath", "/nonexistent");
-		const marker = path.join(dir, "ran");
+		const marker = path.join(dir(), "ran");
 		writeFileSync(path.join(work, ".git/hooks/post-index-change"), `#!/bin/sh\ntouch ${marker}\n`, {
 			mode: 0o755,
 		});
@@ -251,21 +254,8 @@ describe("refusedPath", () => {
 			writeFileSync(path.join(w, "docs/rules.md"), "new rules");
 		});
 		expect(await refusedPath(git, input, commit, changed, [])).toBeUndefined();
-		rmSync(dir, { recursive: true, force: true });
-		mkdirSync(dir);
-		const source = makeRepo(path.join(dir, "src"), {
-			"docs/rules.md": "rules",
-			"conf/ci.yml": "x",
-		});
-		symlinkSync("docs/rules.md", path.join(source, "CLAUDE.md"));
-		mkdirSync(path.join(source, ".github"));
-		symlinkSync("../conf", path.join(source, ".github/workflows"));
-		sh(source, "add", "--all");
-		sh(source, "commit", "--quiet", "-m", "links");
-		input = await takeInput(git, { source, ref: "HEAD", hostGit: path.join(dir, "h2.git") });
-		work = path.join(dir, "w2");
-		await checkout(git, input, work);
-		snapshot = { ...snapshot, paths: [], executable: [] };
+		const links = { "CLAUDE.md": "docs/rules.md", ".github/workflows": "../conf" };
+		await start({ "docs/rules.md": "rules", "conf/ci.yml": "x" }, [], [], links);
 		writeFileSync(path.join(work, "docs/rules.md"), "new rules");
 		const first = await made();
 		expect(await refusedPath(git, input, first, await changedPaths(git, input, first), [])).toBe(
@@ -279,24 +269,13 @@ describe("refusedPath", () => {
 		);
 	});
 
-	/** A base with links made by `link` in the source, and the refused path the agent's edit hits. */
 	async function throughLinks(
 		files: Record<string, string>,
 		links: Record<string, string>,
 		edit: (work: string) => void,
 		extra: string[] = [],
 	) {
-		const source = makeRepo(path.join(dir, "src"), files);
-		for (const [at, target] of Object.entries(links)) {
-			mkdirSync(path.dirname(path.join(source, at)), { recursive: true });
-			symlinkSync(target, path.join(source, at));
-		}
-		sh(source, "add", "--all");
-		sh(source, "commit", "--quiet", "--allow-empty", "-m", "links");
-		input = await takeInput(git, { source, ref: "HEAD", hostGit: path.join(dir, "host.git") });
-		work = path.join(dir, "work");
-		await checkout(git, input, work);
-		snapshot = { work, home: work, paths: [], executable: [] };
+		await start(files, [], [], links);
 		edit(work);
 		const commit = await made();
 		return refusedPath(git, input, commit, await changedPaths(git, input, commit), extra);

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 
-/** What the docker CLI reads from its environment. Nothing else of the host's reaches it. */
+/** Nothing else of the host's environment reaches the docker CLI. */
 const CLI_VARIABLES = [
 	"PATH",
 	"HOME",
@@ -16,7 +16,7 @@ export type DockerEnv = Readonly<
 	Partial<Record<(typeof CLI_VARIABLES)[number] | "DOCKER_BUILDKIT", string>>
 >;
 
-/** The part of an environment the docker CLI is given. It holds no model key. */
+/** Holds no model key. */
 export function dockerEnv(env: Readonly<Record<string, string | undefined>>): DockerEnv {
 	const picked: Partial<Record<(typeof CLI_VARIABLES)[number], string>> = {};
 	for (const name of CLI_VARIABLES) {
@@ -32,7 +32,7 @@ export interface DockerResult {
 	readonly stderr: string;
 }
 
-/** Runs one docker command to its end. Rejects only when it cannot be run or takes too long. */
+/** Rejects only when docker cannot run or takes too long. */
 export type DockerRunner = (
 	args: readonly string[],
 	options?: { readonly timeoutMs?: number },
@@ -53,10 +53,10 @@ export function dockerRunner(env: DockerEnv): DockerRunner {
 			const child = spawn("docker", args, {
 				env: { ...env },
 				stdio: ["ignore", "pipe", "pipe"],
-				// spawn refuses a timeout that is not a whole number, and a deadline seldom is one.
+				// spawn refuses a non-integer timeout.
 				timeout: Math.max(1, Math.ceil(timeoutMs)),
 				killSignal: "SIGKILL",
-				// Not ended halfway by a signal to the host's group: a clean-up has to finish.
+				// A signal to the host's group must not cut a clean-up short.
 				detached: true,
 			});
 			let stdout = "";
@@ -75,7 +75,7 @@ export function dockerRunner(env: DockerEnv): DockerRunner {
 		});
 }
 
-/** Runs a docker command that has to succeed, and returns its trimmed stdout. */
+/** Throws on a non-zero exit; returns trimmed stdout. */
 export async function must(
 	docker: DockerRunner,
 	args: readonly string[],

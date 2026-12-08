@@ -10,11 +10,6 @@ describe("decide", () => {
 
 	it.each<[string, Facts, object]>([
 		[
-			"an early failure over everything",
-			{ failed: { reason: "setup_failed" }, spendCapped: true, agent: "failed", noChange: true },
-			{ outcome: "failed", reason: "setup_failed" },
-		],
-		[
 			"the cap over the agent's error it caused",
 			{ spendCapped: true, agent: "failed", refused: "CLAUDE.md" },
 			{ outcome: "needs_you", reason: "spend_cap" },

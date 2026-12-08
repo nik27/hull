@@ -3,7 +3,6 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import { cleanText } from "./text.ts";
 
-/** Where the agent container has its out directory, and the report in it. */
 export const OUT_DIR = "/hull/out";
 export const REPORT_PATH = `${OUT_DIR}/report.json`;
 
@@ -13,12 +12,12 @@ const MAX_ASSUMPTION = 500;
 const MAX_ASSUMPTIONS = 5;
 const STATUSES = ["done", "partial", "blocked"] as const;
 
-/** Why a report was not taken as written. It then reads as `blocked`. */
+/** The report then reads as `blocked`. */
 export type ReportProblem = "not_a_file" | "unreadable" | "too_large" | "invalid";
 
 export interface Report {
 	readonly status: (typeof STATUSES)[number];
-	/** Cleaned, but the agent's words: untrusted. */
+	/** Cleaned, but untrusted. */
 	readonly summary: string;
 	readonly assumptions: readonly string[];
 	readonly problem?: ReportProblem;
@@ -38,14 +37,14 @@ const refused = (problem: ReportProblem): Report => ({
 	problem,
 });
 
-/** A text field, cleaned, or `undefined` when it breaks its rule. */
+/** `undefined` when it breaks its rule. */
 function textOf(value: unknown, max: number): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const clean = cleanText(value);
 	return clean.trim() === "" || clean.length > max ? undefined : clean;
 }
 
-/** Checks a report's bytes. Anything but a valid report is `blocked`. */
+/** Anything but a valid report is `blocked`. */
 export function parseReport(bytes: Uint8Array): Report {
 	if (bytes.length > MAX_REPORT_BYTES) return refused("too_large");
 	let value: unknown;
@@ -68,14 +67,11 @@ export function parseReport(bytes: Uint8Array): Report {
 	return { status: known, summary: said, assumptions: kept as string[] };
 }
 
-/** The agent runs as the host's user, so it can take the host's right to read away. */
+/** The agent runs as the host's user, so it can revoke the host's read access. */
 const unreadable = (error: unknown) =>
 	["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
 
-/**
- * Reads `report.json` from the host directory that was the agent's out directory. Only once its
- * container is gone: nothing may still write there. Follows no link and blocks on nothing.
- */
+/** Only once the container is gone, so nothing writes there. Follows no link, never blocks. */
 export async function readReport(outDir: string): Promise<Report> {
 	const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 	let handle: Awaited<ReturnType<typeof open>>;

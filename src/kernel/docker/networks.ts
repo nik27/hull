@@ -3,23 +3,22 @@ import { runLabels } from "./args.ts";
 import { DockerError, type DockerRunner } from "./cli.ts";
 import type { Network, NetworkKind, RunId } from "./spec.ts";
 
-/** How many /29 subnets 10.232.0.0/16 holds. */
+/** /29 subnets in 10.232.0.0/16. */
 const SUBNETS = 2 ** 13;
 const MAX_TRIES = 200;
 
 const OPTIONS: Record<NetworkKind, readonly string[]> = {
-	// Without the gateway mode the host still answers on the bridge's own address.
+	// Without it, the host still answers on the bridge's own address.
 	sealed: ["--internal", "-o", "com.docker.network.bridge.gateway_mode_ipv4=isolated"],
 	egress: ["-o", "com.docker.network.bridge.enable_icc=false"],
 };
 
-/** The nth /29 of 10.232.0.0/16. */
 export function subnetAt(index: number): string {
 	const address = (index % SUBNETS) * 8;
 	return `10.232.${address >> 8}.${address & 255}/29`;
 }
 
-/** The address `offset` into the subnet, whose last octet never overflows in a /29. */
+/** The last octet never overflows in a /29. */
 export function addressIn(subnet: string, offset: number): string {
 	const [a, b, c, d] = (subnet.split("/")[0] ?? "").split(".");
 	if (!subnet.endsWith("/29") || offset < 1 || offset > 6) {
@@ -28,7 +27,7 @@ export function addressIn(subnet: string, offset: number): string {
 	return `${a}.${b}.${c}.${Number(d) + offset}`;
 }
 
-/** Where a run's peer (the proxy, or a stand-in) sits on its sealed network. */
+/** The peer (proxy or stand-in) on the sealed network. */
 export const PEER_OFFSET = 2;
 
 export function networkArgs(
@@ -51,7 +50,7 @@ export function networkArgs(
 	];
 }
 
-/** Creates a network on a free /29, trying one after another from a random start. */
+/** Tries /29s in turn from a random start. */
 export async function createNetwork(
 	docker: DockerRunner,
 	run: RunId,

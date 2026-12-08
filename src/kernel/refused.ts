@@ -1,10 +1,10 @@
 import path from "node:path";
 import type { Git } from "./git.ts";
-import { type Input, listTree, readBlob, type TreeEntry } from "./workspace.ts";
+import { type Input, readBlob, type TreeEntry, treeByPath } from "./workspace.ts";
 
 /**
- * Paths an agent may not change: what runs CI, what steers an agent, and what configures hull or
- * the environment. A file name in `**\/` holds at any depth; the rest from the root.
+ * CI, agent instructions, and hull or environment config. A name under `**\/` holds at any depth;
+ * the rest from the root.
  */
 export const BUILT_IN_REFUSED = [
 	".github/workflows/**",
@@ -20,8 +20,8 @@ export const BUILT_IN_REFUSED = [
 ] as const;
 
 /**
- * A glob as a test of a path, without case. `**` is any run of directories, `*` and `?` stay inside
- * one name, and `dir/**` takes `dir` itself too, so a link there counts.
+ * Case-insensitive. `**` spans directories, `*` and `?` stay in one name, and `dir/**` matches
+ * `dir` too, so a link there counts.
  */
 export function globMatcher(glob: string): (file: string) => boolean {
 	let source = "";
@@ -46,11 +46,11 @@ export function globMatcher(glob: string): (file: string) => boolean {
 
 /** No link target on Linux is longer. */
 const MAX_TARGET = 4096;
-/** More hops than this, and a link is taken to lead anywhere. */
+/** Past this, a link is taken to lead anywhere. */
 const MAX_HOPS = 16;
 const LINK = "120000";
 
-/** `target` seen from the directory `dir`, as a repository path, or `undefined` outside it. */
+/** As a repository path, or `undefined` outside it. */
 function resolveLink(dir: string, target: string): string | undefined {
 	if (target.startsWith("/")) return undefined;
 	// `dir/` and `dir/.` are `dir`.
@@ -68,7 +68,7 @@ function linkAbove(file: string, tree: ReadonlyMap<string, TreeEntry>): TreeEntr
 	return undefined;
 }
 
-/** A link of the tree and each path it leads to, hop by hop. `""` is the whole repository. */
+/** Each path a link leads to, hop by hop. `""` is the whole repository. */
 async function reaches(
 	git: Git,
 	gitDir: string,
@@ -91,7 +91,7 @@ async function reaches(
 	return found;
 }
 
-/** The path of `file` below `reach`: `""` for the reach itself, `undefined` when not below it. */
+/** `""` for `reach` itself, `undefined` when not below it. */
 function below(reach: string, file: string): string | undefined {
 	if (reach === "") return file;
 	if (file === reach) return "";
@@ -99,9 +99,9 @@ function below(reach: string, file: string): string | undefined {
 }
 
 /**
- * The first changed path that is refused: itself, or as the path of a link of the result's tree
- * that leads to it. An edit made through a link lands on its target, which the diff names. A link
- * the agent made or moved is refused when any path of the tree it leads to would be.
+ * Checks each changed path directly and through any link leading to it. An edit through a link
+ * lands on its target, which the diff names. A new or moved link is refused if anything it reaches
+ * would be.
  */
 export async function refusedPath(
 	git: Git,
@@ -114,9 +114,7 @@ export async function refusedPath(
 	const refused = (file: string) => tests.some((test) => test(file));
 	const hit = changed.find(refused);
 	if (hit !== undefined) return hit;
-	const tree = new Map(
-		(await listTree(git, input.hostGit, result)).map((entry) => [entry.path, entry]),
-	);
+	const tree = await treeByPath(git, input.hostGit, result);
 	const touched = new Set(changed);
 	for (const entry of tree.values()) {
 		if (entry.mode !== LINK) continue;

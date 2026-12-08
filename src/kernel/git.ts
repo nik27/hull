@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 
 /**
- * Old tools' mistakes in objects that name no path, let through for a person's own history. Every
- * check of tree entries, `.git*` files and links stays an error.
+ * Old-tool mistakes in objects that name no path, allowed in a person's own history. Checks of tree
+ * entries, `.git*` files and links stay errors.
  */
 const LEGACY_FSCK = [
 	"badDate",
@@ -34,21 +34,20 @@ export interface GitSettings {
 }
 
 export interface GitCall {
-	/** The repository. Git never looks for one itself. */
+	/** Git never searches for a repository itself. */
 	readonly gitDir: string;
 	readonly workTree?: string;
-	/** An index file other than the repository's own. */
+	/** Replaces the repository's own index. */
 	readonly index?: string;
 	readonly settings?: GitSettings;
-	/** The tree attributes are read from, and nowhere else. */
+	/** The only tree attributes are read from. */
 	readonly attributes?: string;
-	/** Lets through old mistakes in a person's own history; `strict` when left out. */
+	/** `legacy` allows old mistakes in a person's own history. */
 	readonly fsck?: "strict" | "legacy";
-	readonly timeoutMs?: number;
-	/** The most the command may write to stdout. */
+	/** Stdout cap. */
 	readonly maxBytes?: number;
 	readonly stdin?: string;
-	/** Author and committer of what the command makes. */
+	/** Author and committer. */
 	readonly identity?: Identity;
 }
 
@@ -65,7 +64,7 @@ export interface GitResult {
 	readonly stderr: string;
 }
 
-/** Runs one git command to its end. Rejects only when it cannot be run or passes a limit. */
+/** Rejects only when git cannot run or passes a limit. */
 export type Git = (args: readonly string[], call: GitCall) => Promise<GitResult>;
 
 export class GitError extends Error {
@@ -78,7 +77,7 @@ export class GitError extends Error {
 	}
 }
 
-/** The command was ended: it took too long or wrote too much. */
+/** Killed for taking too long or writing too much. */
 export class GitLimitError extends Error {
 	readonly limit: "time" | "output";
 
@@ -89,11 +88,11 @@ export class GitLimitError extends Error {
 	}
 }
 
-const DEFAULT_TIMEOUT_MS = 10 * 60_000;
+const TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 const MAX_STDERR = 64 * 1024;
 
-/** Every git process gets these and `PATH`, and nothing else of the host's environment. */
+/** These and `PATH` are all git gets of the environment. */
 const ENV = {
 	HOME: "/nonexistent",
 	LC_ALL: "C",
@@ -109,7 +108,7 @@ const ENV = {
 	GIT_ADVICE: "0",
 } as const;
 
-/** On the command line, so they win over what a repository's own config says. */
+/** On the command line, so they win over a repository's own config. */
 const CONFIG = [
 	"core.hooksPath=/dev/null",
 	"core.fsmonitor=false",
@@ -143,12 +142,12 @@ function globals(call: GitCall): string[] {
 }
 
 /**
- * Git with nothing of the host's: no config but its own, no prompt, no protocol but local files, no
- * hook, file monitor or replaced object, and no object fetched on demand.
+ * Nothing of the host's: no outside config, prompt, hook, fsmonitor, replaced or lazily fetched
+ * object, and no protocol but local files.
  */
 export function gitRunner(path: string = process.env.PATH ?? ""): Git {
 	return (args, call) => {
-		const { timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = DEFAULT_MAX_BYTES } = call;
+		const { maxBytes = DEFAULT_MAX_BYTES } = call;
 		return new Promise((resolve, reject) => {
 			const env: Record<string, string> = { PATH: path, ...ENV };
 			if (call.index !== undefined) env.GIT_INDEX_FILE = call.index;
@@ -177,7 +176,7 @@ export function gitRunner(path: string = process.env.PATH ?? ""): Git {
 					// Gone already.
 				}
 			};
-			const timer = setTimeout(() => end("time"), timeoutMs);
+			const timer = setTimeout(() => end("time"), TIMEOUT_MS);
 			const stdout: Buffer[] = [];
 			let size = 0;
 			let stderr = "";
@@ -206,19 +205,17 @@ export function gitRunner(path: string = process.env.PATH ?? ""): Git {
 	};
 }
 
-/** Runs a git command that has to succeed, and returns its stdout. */
+/** Throws `GitError` on a non-zero exit. */
 export async function mustBytes(git: Git, args: readonly string[], call: GitCall): Promise<Buffer> {
 	const result = await git(args, call);
 	if (result.code !== 0) throw new GitError(args, result);
 	return result.stdout;
 }
 
-/** As `mustBytes`, as trimmed text. */
 export async function must(git: Git, args: readonly string[], call: GitCall): Promise<string> {
 	return (await mustBytes(git, args, call)).toString("utf8").trim();
 }
 
-/** The records of a `-z` listing. */
 export function records(bytes: Buffer): Buffer[] {
 	const found: Buffer[] = [];
 	for (let start = 0; start < bytes.length; ) {

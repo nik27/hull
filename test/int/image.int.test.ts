@@ -3,13 +3,13 @@ import { describe, expect, inject, it } from "vitest";
 import { agentImage, buildImage, DEFAULT_BASE } from "../../src/kernel/image.ts";
 import { host, out } from "./support/containers.ts";
 
-/** A base pinned by the digest it has now, as a repository would name it. */
+/** Pinned by its current digest, as a repository would name it. */
 function pinned(ref: string): string {
 	out(["pull", "--quiet", ref]);
 	return out(["image", "inspect", "--format", "{{index .RepoDigests 0}}", ref]);
 }
 
-/** Runs a shell line in the image, past its wall entrypoint. */
+/** Bypasses the wall entrypoint. */
 const sh = (image: string, line: string) =>
 	out(["run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", line]);
 
@@ -33,7 +33,7 @@ describe("the agent image", () => {
 	}, 900_000);
 
 	it("installs over a base with its own user, claude and pnpm", async () => {
-		// A local base, so tagged rather than pinned: the layer is what is under test.
+		// Local, so tagged rather than pinned: the layer is under test.
 		const tag = "hull-test-base:own-user";
 		const containerfile = `FROM ${DEFAULT_BASE}\nRUN ln -s /bin/true /usr/local/bin/claude && ln -s /bin/true /usr/local/bin/pnpm\nUSER node\n`;
 		execFileSync("docker", ["build", "--quiet", "--tag", tag, "-"], { input: containerfile });

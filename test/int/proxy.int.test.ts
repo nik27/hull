@@ -15,7 +15,6 @@ afterAll(async () => {
 	await host.removeRun(run);
 });
 
-/** The run's proxy container, by its role label. */
 const proxyContainer = () =>
 	out(["ps", "--quiet", "--filter", `label=hull.run=${run}`, "--filter", "label=hull.role=peer"]);
 
@@ -73,7 +72,6 @@ describe("the model proxy", () => {
 		claude.stdin.end(invocation.stdin);
 		await claude.exit;
 		const report = reader.finish();
-		// Anthropic's own answer to a key that is no key: the call went through, key swapped in.
 		// Anthropic's own 401: the call reached the API with the key in place of the run token.
 		expect(report).toMatchObject({ result: "error", apiStatus: 401 });
 		expect(peer.proxy.statuses()).toEqual([401]);

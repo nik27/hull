@@ -1,5 +1,5 @@
 import path from "node:path";
-import { parseArgs } from "node:util";
+import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 import { EFFORTS, type Effort } from "../kernel/claude.ts";
 import type { Docker } from "../kernel/docker/docker.ts";
 import { ownerOf, type StartOf } from "../kernel/docker/owner.ts";
@@ -17,7 +17,15 @@ import {
 	readRecord,
 	settled,
 } from "../kernel/store.ts";
-import { dollars, oneLine, renderEvent, renderList, renderRun, status } from "./render.ts";
+import {
+	branchText,
+	dollars,
+	oneLine,
+	renderEvent,
+	renderList,
+	renderRun,
+	status,
+} from "./render.ts";
 
 export const USAGE = `usage:
   hull run "<task>" [--repo <path>] [--ref <ref>] [--model <id>] [--effort <level>]
@@ -27,15 +35,13 @@ export const USAGE = `usage:
   hull doctor
 `;
 
-/** What signals stop a run. */
 const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const;
 /**
- * Repeats this soon after the first are the same Ctrl-C: a terminal sends it to the whole group, and
- * pnpm passes it on again. A later one quits at once.
+ * Repeats this soon are the same Ctrl-C: the terminal signals the whole group and pnpm forwards it.
+ * A later one quits at once.
  */
 const REPEAT_MS = 1_000;
 const POLL_MS = 500;
-/** How long `stop` waits for the run to end. */
 const STOP_WAIT_MS = 120_000;
 
 export interface Signals {
@@ -54,7 +60,7 @@ export interface CliDeps {
 	readonly startOf: StartOf;
 	readonly kill: (pid: number, signal: NodeJS.Signals) => void;
 	readonly sleep: (ms: number) => Promise<void>;
-	/** Milliseconds, from any start. */
+	/** Milliseconds, any origin. */
 	readonly now: () => number;
 	readonly pid: number;
 	readonly user: { readonly uid: number; readonly gid: number };
@@ -63,17 +69,9 @@ export interface CliDeps {
 
 class UsageError extends Error {}
 
-function parse(
-	args: readonly string[],
-	options: NonNullable<Parameters<typeof parseArgs>[0]>["options"],
-) {
+function parse<const O extends ParseArgsOptionsConfig>(args: readonly string[], options: O) {
 	try {
-		return parseArgs({
-			args: [...args],
-			options: options ?? {},
-			allowPositionals: true,
-			strict: true,
-		});
+		return parseArgs({ args: [...args], options, allowPositionals: true, strict: true });
 	} catch (error) {
 		throw new UsageError((error as Error).message);
 	}
@@ -94,11 +92,10 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 	});
 	const task = one(positionals, "task, in quotes");
 	if (task.trim() === "") throw new UsageError("the task is blank");
-	const model = values.model as string;
+	const { model, effort } = values;
 	if (!PRICES.has(model)) {
 		throw new UsageError(`unknown model; known: ${[...PRICES.keys()].join(", ")}`);
 	}
-	const effort = values.effort as string | undefined;
 	if (effort !== undefined && !EFFORTS.includes(effort as Effort)) {
 		throw new UsageError(`unknown effort; known: ${EFFORTS.join(", ")}`);
 	}
@@ -114,8 +111,8 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		owner: ownerOf(deps.pid, deps.startOf),
 		startedAt: new Date().toISOString(),
 		task,
-		repo: path.resolve(deps.cwd, values.repo as string),
-		ref: values.ref as string,
+		repo: path.resolve(deps.cwd, values.repo),
+		ref: values.ref,
 		model,
 		...(effort !== undefined && { effort }),
 		capUsd: SPEND_CAP_USD,
@@ -162,15 +159,13 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 	deps.out(`\n${status(record)}`);
 	if (record.detail !== undefined) deps.out(`: ${oneLine(record.detail).slice(0, 200)}`);
 	deps.out(`\nspent ${dollars(record.spent)}`);
-	if (record.branch !== undefined) {
-		const verified = record.outcome === "delivered" ? "" : " (unverified)";
-		deps.out(` · branch ${record.branch}${verified}`);
-	}
+	const branch = branchText(record);
+	if (branch !== undefined) deps.out(` · branch ${branch}`);
 	deps.out(`\nhull show ${id}\n`);
 	return exitCode(record.outcome);
 }
 
-/** A run of a new id. Two runs that drew the same id in one second: the second draws again. */
+/** On an id clash within one second, draws again. */
 function createNew(home: string, record: (id: string) => RunRecord) {
 	for (let attempt = 1; ; attempt++) {
 		try {
@@ -208,7 +203,7 @@ async function show(args: readonly string[], deps: CliDeps): Promise<number> {
 			offset = read.next;
 			if (record.state === "ended") break;
 			await deps.sleep(POLL_MS);
-			// Once it reads as ended, the loop reads the events once more, for the last ones.
+			// Once ended, read events once more for the last ones.
 			const again = found(deps, id);
 			if (again === undefined) return 1;
 			record = again;
@@ -249,7 +244,6 @@ async function stopRun(args: readonly string[], deps: CliDeps): Promise<number> 
 	return 1;
 }
 
-/** Runs one command and returns its exit code. */
 export async function cli(args: readonly string[], deps: CliDeps): Promise<number> {
 	const [command, ...rest] = args;
 	try {

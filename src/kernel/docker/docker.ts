@@ -7,7 +7,7 @@ import type { Readable, Writable } from "node:stream";
 import { envFile, RUN_LABEL, runArgs } from "./args.ts";
 import { type DockerEnv, type DockerRunner, dockerRunner, must } from "./cli.ts";
 import { assertEngine } from "./engine.ts";
-import { labelled, removeContainers, removeLeftovers, removeNetworks } from "./leftovers.ts";
+import { removeContainers, removeLabelled, removeLeftovers } from "./leftovers.ts";
 import { createNetwork } from "./networks.ts";
 import { ownerOf } from "./owner.ts";
 import {
@@ -20,7 +20,7 @@ import {
 
 export interface ContainerExit {
 	readonly code: number;
-	/** The wall limit ended it. A command that merely exits the same way is not timed out. */
+	/** Only the wall limit; a command exiting with the same code is not timed out. */
 	readonly timedOut: boolean;
 }
 
@@ -31,29 +31,29 @@ export interface Container {
 	readonly stderr: Readable;
 	/** Never rejects. A container that could not be started exits non-zero. */
 	readonly exit: Promise<ContainerExit>;
-	/** Resolves when the container is gone. Harmless when it already is. */
+	/** Resolves once the container is gone. Safe to call twice. */
 	kill(): Promise<void>;
 }
 
 export interface Docker {
 	createNetwork(run: RunId, kind: NetworkKind): Promise<Network>;
 	start(spec: ContainerSpec): Promise<Container>;
-	/** Removes every container and network of the run, and nothing else. */
+	/** The run's containers and networks, and nothing else. */
 	removeRun(run: RunId): Promise<void>;
-	/** Removes what dead owners left behind. Returns the removed names. */
+	/** Removes what dead owners left. Returns the removed names. */
 	sweep(): Promise<string[]>;
-	/** Runs docker commands other than `run` and `build` on the pinned daemon. */
+	/** For commands other than `run` and `build`, on the pinned daemon. */
 	runner(): Promise<DockerRunner>;
 	/**
-	 * Runs `docker build` on the pinned daemon with the CLI's own config: buildx is a plugin found
-	 * through it, and a private base needs its credentials. No container runs this way.
+	 * Keeps the CLI's config: buildx is found through it, and a private base needs its credentials.
+	 * No container runs this way.
 	 */
 	builder(): Promise<DockerRunner>;
 }
 
-/** A path that does not exist and that only root could make. */
+/** Missing, and only root could create it. */
 const NO_CONFIG = "/var/empty/hull";
-/** What `timeout` exits with when the limit passed: after TERM, and after KILL. */
+/** `timeout`'s exit codes after TERM and after KILL. */
 const WALL_CODES = new Set([124, 137]);
 const KILL_GRACE_MS = 5_000;
 
@@ -63,7 +63,7 @@ interface Daemon {
 	readonly builder: DockerRunner;
 }
 
-/** A descriptor to read `text` from, of a private file that has no name any more. */
+/** A read descriptor of a private, already unlinked file. */
 function unlinkedFile(text: string): number {
 	const dir = mkdtempSync(path.join(tmpdir(), "hull-env-"));
 	try {
@@ -75,17 +75,17 @@ function unlinkedFile(text: string): number {
 	}
 }
 
-/** Runs containers with the docker CLI. Their wall limit holds without this process. */
+/** The wall limit holds even if this process dies. */
 export function docker(options: {
 	readonly env: DockerEnv;
-	/** Runs every docker command but `run`, in place of the CLI. */
+	/** Replaces the CLI for every command but `run`. */
 	readonly docker?: DockerRunner;
 	readonly owner?: string;
 }): Docker {
 	const owner = options.owner ?? ownerOf(process.pid);
 
 	let found: Promise<Daemon> | undefined;
-	/** The daemon of the first use, whatever the current context is later. */
+	/** Pinned at first use, whatever the context becomes later. */
 	const daemon = () => {
 		found ??= locate().catch((error: unknown) => {
 			found = undefined;
@@ -112,7 +112,7 @@ export function docker(options: {
 		};
 	}
 	let checked = false;
-	/** The daemon, for making something on it. Removing works on any Engine. */
+	/** Checks the Engine before creating; removing works on any. */
 	async function engine(): Promise<Daemon> {
 		const found = await daemon();
 		if (!checked) await assertEngine(found.docker);
@@ -178,11 +178,7 @@ export function docker(options: {
 			return launch(spec, await engine());
 		},
 		async removeRun(run) {
-			const runner = (await daemon()).docker;
-			const names = async (type: "container" | "network") =>
-				(await labelled(runner, type, RUN_LABEL, run)).map(({ name }) => name);
-			await removeContainers(runner, await names("container"));
-			await removeNetworks(runner, await names("network"));
+			await removeLabelled((await daemon()).docker, RUN_LABEL, run);
 		},
 		async sweep() {
 			return removeLeftovers((await daemon()).docker);

@@ -1,14 +1,14 @@
 import type { CommandFailed, RunEvent, RunRecord } from "../kernel/store.ts";
 import { safeText } from "../kernel/text.ts";
 
-/** The most lines of a command's output `show` prints, from its end. */
+/** From the end of a command's output. */
 const TAIL_LINES = 40;
 const TASK_WIDTH = 60;
 
-/** One line: no escape, control or direction character, and no line break. */
+/** No escape, control or direction character, and no line break. */
 export const oneLine = (text: string): string => safeText(text).replace(/\s+/g, " ").trim();
 
-/** Each line of untrusted text set in, so none reads as one of hull's own. */
+/** Indents untrusted text, so no line reads as hull's own. */
 function block(text: string, last?: number): string[] {
 	let lines = safeText(text).replace(/\s+$/, "").split("\n");
 	if (last !== undefined && lines.length > last) {
@@ -19,18 +19,24 @@ function block(text: string, last?: number): string[] {
 
 export const dollars = (micro: number): string => `$${(micro / 1_000_000).toFixed(2)}`;
 
-/** `needs_you: verify_red`, or the state of a run still going. */
+/** E.g. `needs_you: verify_red`, or the state of a running run. */
 export function status(record: RunRecord): string {
 	if (record.state === "running") return "running";
 	return [record.outcome, record.reason].filter(Boolean).join(": ");
 }
+
+/** Unverified unless the run delivered. */
+export const branchText = ({ branch, outcome }: RunRecord): string | undefined =>
+	branch === undefined
+		? undefined
+		: `${oneLine(branch)}${outcome === "delivered" ? "" : " (unverified)"}`;
 
 export function renderEvent(event: RunEvent): string {
 	const time = event.at.slice(11, 19);
 	return `${time}  ${oneLine(event.step).padEnd(7)} ${oneLine(event.text)}\n`;
 }
 
-/** `hull ls`: one line per run, as given. */
+/** `hull ls`: one line per run. */
 export function renderList(records: readonly RunRecord[]): string {
 	if (records.length === 0) return "no runs\n";
 	const width = Math.max(...records.map((record) => status(record).length));
@@ -53,7 +59,7 @@ function failedLines(failed: CommandFailed): string[] {
 	return lines;
 }
 
-/** `hull show`: the run's record. Everything an agent, a command or a person wrote is cleaned. */
+/** `hull show`. Everything an agent, command or person wrote is cleaned. */
 export function renderRun(record: RunRecord): string {
 	const lines = [`run       ${record.id}`, `outcome   ${status(record)}`];
 	if (record.detail !== undefined) lines.push(...block(record.detail));
@@ -62,10 +68,8 @@ export function renderRun(record: RunRecord): string {
 	lines.push(`repo      ${oneLine(record.repo)} at ${oneLine(record.ref)}${base}`);
 	const effort = record.effort === undefined ? "" : ` (${oneLine(record.effort)})`;
 	lines.push(`model     ${oneLine(record.model)}${effort}`);
-	if (record.branch !== undefined) {
-		const verified = record.outcome === "delivered" ? "" : " (unverified)";
-		lines.push(`branch    ${oneLine(record.branch)}${verified}`);
-	}
+	const branch = branchText(record);
+	if (branch !== undefined) lines.push(`branch    ${branch}`);
 	let spend = `spend     ${dollars(record.spent)} of ${dollars(record.capUsd * 1_000_000)}`;
 	if (record.tokens !== undefined) {
 		const { input, output, cacheRead, cacheWrite } = record.tokens;

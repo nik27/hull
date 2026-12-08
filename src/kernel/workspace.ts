@@ -12,37 +12,43 @@ import {
 
 /** Why hull will not take a repository's commit. Fixed codes: the detail is the untrusted part. */
 export type RefusalReason =
-	/** No repository there, or no such commit in it. */
 	| "not_found"
-	/** Not all of its history is there, or grafts say it is another. */
+	/** History missing, or grafts rewrite it. */
 	| "shallow"
 	| "partial"
 	| "submodule"
-	/** A filter decides what is in a file, LFS included, and hull runs none. */
+	/** Filters (LFS included) decide file contents, and hull runs none. */
 	| "filter"
-	/** A `.gitignore` that is a link. Git reads none through one. */
+	/** A linked `.gitignore`: git reads none through a link. */
 	| "linked_ignore"
 	/** A path that is not UTF-8. */
 	| "unsafe_path"
-	/** The files on disk are not those of the commit: this filesystem cannot hold them. */
+	/** This filesystem cannot hold the commit's files as they are. */
 	| "checkout_differs";
 
 /** A refusal is an answer, not a failure: trying again gives the same one. */
-export class InputRefusal extends Error {
-	readonly reason: RefusalReason;
+export class Refusal<R extends string> extends Error {
+	readonly reason: R;
 	readonly detail: string | undefined;
 
-	constructor(reason: RefusalReason, detail?: string) {
+	constructor(reason: R, detail?: string) {
 		super(detail === undefined ? reason : `${reason}: ${JSON.stringify(detail)}`);
-		this.name = "InputRefusal";
 		this.reason = reason;
 		this.detail = detail;
 	}
+
+	get summary(): string {
+		return this.detail === undefined ? this.reason : `${this.reason}: ${this.detail}`;
+	}
+}
+
+export class InputRefusal extends Refusal<RefusalReason> {
+	override name = "InputRefusal";
 }
 
 export type ObjectFormat = "sha1" | "sha256";
 
-/** A commit hull took in, in a bare repository of its own that nothing else writes to. */
+/** A taken commit, in a bare repository nothing else writes to. */
 export interface Input {
 	readonly hostGit: string;
 	readonly commit: string;
@@ -54,7 +60,7 @@ const EMPTY_TREES: Record<ObjectFormat, string> = {
 	sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
 };
 
-/** Names are the bytes they are, whatever the filesystem takes for the same. */
+/** Names match byte for byte, whatever the filesystem folds together. */
 const EXACT: GitSettings = {
 	"core.bare": false,
 	"core.fileMode": true,
@@ -68,7 +74,7 @@ export const WORK_BRANCH = "refs/heads/hull";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** A path as git gave it. One that is not UTF-8 is refused: nothing here could name it again. */
+/** Refuses non-UTF-8 paths: nothing here could name them again. */
 export function pathOf(bytes: Uint8Array): string {
 	try {
 		return utf8.decode(bytes);
@@ -81,7 +87,6 @@ function assertAbsolute(dir: string, what: string): void {
 	if (!path.isAbsolute(dir)) throw new Error(`${what} must be an absolute path`);
 }
 
-/** Refuses a source that does not have all of its own history. */
 async function refuseIncomplete(git: Git, gitDir: string): Promise<void> {
 	const shallow = await must(git, ["rev-parse", "--is-shallow-repository"], { gitDir });
 	const args = ["rev-parse", "--path-format=absolute", "--git-path", "info/grafts"];
@@ -96,7 +101,7 @@ async function refuseIncomplete(git: Git, gitDir: string): Promise<void> {
 
 const MAX_ATTRIBUTES = 1024 * 1024;
 
-/** Whether a `.gitattributes` file names a filter, in a macro or not. */
+/** Whether `.gitattributes` names a filter, in a macro or not. */
 export function namesFilter(text: string): boolean {
 	return text.split("\n").some((line) => {
 		if (line.startsWith("#")) return false;
@@ -107,7 +112,7 @@ export function namesFilter(text: string): boolean {
 	});
 }
 
-/** A blob's bytes, or `undefined` when there are more than `maxBytes` of them. */
+/** `undefined` when over `maxBytes`. */
 export async function readBlob(
 	git: Git,
 	gitDir: string,
@@ -128,7 +133,7 @@ export interface TreeEntry {
 	readonly path: string;
 }
 
-/** Every file, link and submodule of a commit, or of the given paths of it. */
+/** Files, links and submodules of a commit, or of the given paths in it. */
 export async function listTree(
 	git: Git,
 	gitDir: string,
@@ -145,6 +150,26 @@ export async function listTree(
 		return { mode, id, path: pathOf(record.subarray(tab + 1)) };
 	});
 }
+
+export async function treeByPath(
+	git: Git,
+	gitDir: string,
+	commit: string,
+): Promise<Map<string, TreeEntry>> {
+	return new Map((await listTree(git, gitDir, commit)).map((entry) => [entry.path, entry]));
+}
+
+export async function treeEntry(
+	git: Git,
+	gitDir: string,
+	commit: string,
+	file: string,
+): Promise<TreeEntry | undefined> {
+	return (await listTree(git, gitDir, commit, [file])).find((entry) => entry.path === file);
+}
+
+/** Not a link, directory or submodule. */
+export const isRegular = (mode: string): boolean => mode === "100644" || mode === "100755";
 
 /** Refuses a commit that a plain checkout would not give the files of. */
 async function refuseTree(git: Git, gitDir: string, commit: string): Promise<void> {
@@ -168,17 +193,13 @@ async function initBare(git: Git, gitDir: string, format: ObjectFormat): Promise
 const FETCH = ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head"];
 FETCH.push("--no-auto-maintenance", "--no-recurse-submodules");
 
-/** The repository of a source: its `.git`, a file that points to one, or the source itself when bare. */
+/** Its `.git` (a directory, or a file pointing to one), or the source itself when bare. */
 export function sourceGitDir(source: string): string {
 	const inner = path.join(source, ".git");
 	return existsSync(inner) ? inner : source;
 }
 
-/**
- * Takes the commit `ref` names in the repository at `source` into a new bare repository at
- * `hostGit`, at depth 1. Only committed objects are read: nothing of the source's working tree.
- * Changes nothing in the source.
- */
+/** Fetches at depth 1, reads only committed objects, and changes nothing in the source. */
 export async function takeInput(
 	git: Git,
 	options: { readonly source: string; readonly ref: string; readonly hostGit: string },
@@ -210,7 +231,7 @@ export async function takeInput(
 	return { hostGit, commit, format };
 }
 
-/** An index for one use, and nothing of it left after. */
+/** A throwaway index, removed after `use`. */
 export async function withIndex<T>(
 	input: Input,
 	workTree: string,
@@ -239,18 +260,15 @@ export async function treeOf(git: Git, gitDir: string, commit: string): Promise<
 const RAW = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [AMDT]$/;
 
 /**
- * The tracked files of a work tree that differ from `commit`'s: changed, deleted, or of another
- * type. A file that only became executable is no change, but is listed apart: package managers do
- * that to the programs of a repository's own packages, and need it to run them. Untracked files
- * are not looked at.
+ * Tracked files that differ from the input commit. A file that only became executable is listed
+ * apart, not as a change: package managers do that to a repository's own package bins.
  */
 export async function changedTracked(
 	git: Git,
 	input: Input,
 	workTree: string,
-	commit: string = input.commit,
 ): Promise<{ readonly changed: string[]; readonly executable: string[] }> {
-	const { hostGit } = input;
+	const { hostGit, commit } = input;
 	const listing = await withIndex(input, workTree, async (call) => {
 		await must(git, ["read-tree", commit], call);
 		await must(git, ["add", "--update", "--", "."], call);
@@ -272,18 +290,10 @@ export async function changedTracked(
 	return { changed, executable };
 }
 
-/**
- * The untracked and ignored paths of a work tree checked out from `commit`. A directory that holds
- * nothing tracked is one entry, without its trailing slash.
- */
-export async function untrackedPaths(
-	git: Git,
-	input: Input,
-	workTree: string,
-	commit: string = input.commit,
-): Promise<string[]> {
+/** Untracked and ignored. A directory with nothing tracked is one entry, no trailing slash. */
+export async function untrackedPaths(git: Git, input: Input, workTree: string): Promise<string[]> {
 	return withIndex(input, workTree, async (call) => {
-		await must(git, ["read-tree", commit], call);
+		await must(git, ["read-tree", input.commit], call);
 		const args = ["ls-files", "--others", "--directory", "--no-empty-directory", "-z"];
 		return records(await mustBytes(git, args, call)).map((name) => pathOf(name).replace(/\/$/, ""));
 	});
@@ -316,8 +326,8 @@ async function makeOwnGit(git: Git, input: Input, dir: string, commit: string): 
 }
 
 /**
- * Checks `commit` (the input's when left out) out into `dir`, which must not exist yet, with a
- * depth-1 `.git` of its own that hull never opens again. Refuses a checkout that differs from it.
+ * `dir` must not exist yet. Its depth-1 `.git` is never opened by hull again. Refuses a checkout
+ * that differs from `commit`.
  */
 export async function checkout(
 	git: Git,

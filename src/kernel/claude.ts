@@ -1,4 +1,7 @@
-/** What the agent may do. Subagents, skills and web access are not among it. */
+import type { Json } from "./proxy/guard.ts";
+import { count } from "./proxy/meter.ts";
+
+/** No subagents, skills or web access. */
 export const AGENT_TOOLS = ["Bash", "Edit", "Read", "Write"] as const;
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
@@ -10,9 +13,8 @@ export interface Invocation {
 }
 
 /**
- * Claude Code in print mode, talking to the run's proxy. Nothing in the workspace configures it: no
- * settings, hooks, MCP servers or memory files load from there. It asks no permission, as the
- * container is the boundary.
+ * No settings, hooks, MCP servers or memory files load from the workspace. It asks no permission:
+ * the container is the boundary.
  */
 export function claudeInvocation(options: {
 	readonly prompt: string;
@@ -47,11 +49,11 @@ export function claudeInvocation(options: {
 }
 
 export interface StreamReport {
-	/** `ok` only for a completed success with nothing garbled; `missing` when no result came. */
+	/** `ok` only for a clean success; `missing` when no result came. */
 	readonly result: "ok" | "error" | "missing";
 	readonly text: string;
 	readonly turns?: number;
-	/** Claude Code's own estimate, in dollars. The proxy's meter is what counts. */
+	/** Claude Code's estimate, in dollars. The proxy's meter is what counts. */
 	readonly costUsd?: number;
 	readonly apiStatus?: number;
 }
@@ -60,13 +62,9 @@ export interface StreamReport {
 export const MAX_LINE = 16 * 1024 * 1024;
 const MAX_TEXT = 16 * 1024;
 
-type Json = Record<string, unknown>;
-const count = (v: unknown) =>
-	Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : undefined;
-
 /**
- * Reads `claude -p --output-format stream-json`. The verdict is sticky: an error result or a garbled
- * line is never overruled by what comes after. `subtype` says `success` for failures too.
+ * Sticky verdict: nothing later overrules an error result or a garbled line. `subtype` says
+ * `success` for failures too.
  */
 export function streamReader() {
 	const decoder = new TextDecoder();
@@ -89,7 +87,7 @@ export function streamReader() {
 			garbled = true;
 			return;
 		}
-		// The first error's details stay: a later result does not overrule it.
+		// The first error's details stay.
 		if (e.type !== "result" || failed) return;
 		if (e.is_error === false && e.terminal_reason === "completed") succeeded = true;
 		else failed = true;
@@ -107,12 +105,9 @@ export function streamReader() {
 
 	return {
 		push(chunk: Uint8Array): void {
-			pending += decoder.decode(chunk, { stream: true });
-			for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) {
-				const line = pending.slice(0, end);
-				pending = pending.slice(end + 1);
-				if (line.trim() !== "") read(line);
-			}
+			const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
+			pending = lines.pop() ?? "";
+			for (const line of lines) if (line.trim() !== "") read(line);
 			if (pending.length > MAX_LINE) {
 				garbled = true;
 				pending = "";

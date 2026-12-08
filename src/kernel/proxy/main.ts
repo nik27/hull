@@ -1,18 +1,18 @@
-// The proxy container's program. Its one line of stdin holds all it knows, the key included; its
-// stdout carries `up` and then one usage line per metered request.
+// Proxy container entry. One stdin line holds all its config, the key included. Stdout carries
+// `up`, then a usage line per metered request.
 import { createInterface } from "node:readline";
 import { createProxy } from "./server.ts";
 
 export interface ProxyConfig {
 	readonly key: string;
 	readonly token: string;
-	/** In micro-dollars. */
+	/** Micro-dollars. */
 	readonly cap: number;
 	readonly host: string;
 	readonly port: number;
 }
 
-// The default would print the error, and what an error holds is not known.
+// The default prints the error, which could hold anything.
 process.on("uncaughtException", () => {
 	console.error("the proxy failed");
 	process.exit(1);

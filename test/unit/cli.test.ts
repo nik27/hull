@@ -1,8 +1,7 @@
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { type CliDeps, cli } from "../../src/cli/cli.ts";
 import type { Docker } from "../../src/kernel/docker/docker.ts";
 import type { TaskOptions } from "../../src/kernel/run.ts";
@@ -14,9 +13,10 @@ import {
 	runsDir,
 } from "../../src/kernel/store.ts";
 import { record } from "./support/record.ts";
+import { tempDir } from "./support/repo.ts";
 
 const KEY = "sk-ant-api03-not-a-real-key";
-let home: string;
+const home = tempDir("hull-cli-");
 let out: string;
 let err: string;
 let tasks: TaskOptions[];
@@ -25,7 +25,6 @@ let signals: EventEmitter;
 let sleeps: Array<() => void>;
 
 beforeEach(() => {
-	home = mkdtempSync(path.join(tmpdir(), "hull-cli-"));
 	out = "";
 	err = "";
 	tasks = [];
@@ -33,15 +32,14 @@ beforeEach(() => {
 	signals = new EventEmitter();
 	sleeps = [];
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-/** Deps with a run that ends as `ending` says, and a process 123 that started at `abc`. */
+/** The run ends as `ending` says; process 123 started at `abc`. */
 function deps(
 	ending: (options: TaskOptions) => Promise<Partial<RunRecord>>,
 	more: Partial<CliDeps> = {},
 ): CliDeps {
 	return {
-		env: { HULL_HOME: home, ANTHROPIC_API_KEY: KEY },
+		env: { HULL_HOME: home(), ANTHROPIC_API_KEY: KEY },
 		cwd: "/work",
 		out: (text) => {
 			out += text;
@@ -109,9 +107,9 @@ describe("hull run", () => {
 			["run", "t", "--model", "claude-opus-5-5", "--effort", "high"],
 			ends({ outcome: "delivered" }),
 		);
-		const [run] = listRuns(home);
+		const [run] = listRuns(home());
 		expect(run).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
-		const dir = path.join(runsDir(home), run?.id ?? "");
+		const dir = path.join(runsDir(home()), run?.id ?? "");
 		for (const file of ["run.json", "events.ndjson"]) {
 			expect(readFileSync(path.join(dir, file), "utf8")).not.toContain(KEY);
 		}
@@ -131,7 +129,7 @@ describe("hull run", () => {
 		expect(await cli(args, { ...given, env: { ...given.env, ...env } })).toBe(1);
 		expect(err).toMatch(message);
 		expect(tasks).toEqual([]);
-		expect(existsSync(runsDir(home))).toBe(false);
+		expect(existsSync(runsDir(home()))).toBe(false);
 	});
 
 	it.each(["SIGINT", "SIGTERM"] as const)(
@@ -183,8 +181,8 @@ describe("hull run", () => {
 	});
 });
 
-/** A run of process 123, as `hull run` makes it. */
-const made = (part: Partial<RunRecord> = {}): RunFiles => createRun(home, record(part));
+/** Owned by process 123, as `hull run` makes it. */
+const made = (part: Partial<RunRecord> = {}): RunFiles => createRun(home(), record(part));
 
 describe("hull ls and show", () => {
 	it("lists runs, a dead owner's as failed", async () => {

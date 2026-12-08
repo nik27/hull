@@ -8,9 +8,9 @@ import { cli } from "./cli.ts";
 import { doctor, hostProbes, render } from "./doctor.ts";
 
 const env = { ...process.env };
-// Read once, and gone from what any child of this process could inherit.
+// Read once, then removed so no child process inherits it.
 delete process.env.ANTHROPIC_API_KEY;
-// A reader that went away, as `| head` does, does not end a run before it cleans up.
+// A closed reader (`| head`) must not end a run before it cleans up.
 process.stdout.on("error", () => {});
 process.stderr.on("error", () => {});
 

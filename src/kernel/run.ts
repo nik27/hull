@@ -3,9 +3,9 @@ import path from "node:path";
 import { AGENT_WALL_SECONDS, type AgentRun, runAgent } from "./agent.ts";
 import { writeBranch } from "./branch.ts";
 import { brief, repoInstructions } from "./brief.ts";
-import { type CommandFailure, setup, verify } from "./checks.ts";
+import { type CheckOptions, type CommandFailure, setup, verify } from "./checks.ts";
 import type { Effort } from "./claude.ts";
-import { ConfigError, readConfig } from "./config.ts";
+import { ConfigError, type RepoConfig, readConfig } from "./config.ts";
 import { dependencyChange } from "./deps.ts";
 import type { Docker } from "./docker/docker.ts";
 import { createRunNetworks } from "./docker/peer.ts";
@@ -16,7 +16,7 @@ import { type Decision, decide, type Facts, verifyCounts } from "./outcome.ts";
 import type { UsageLine } from "./proxy/server.ts";
 import { BUILT_IN_REFUSED, refusedPath } from "./refused.ts";
 import { changedPaths, makeResult, ResultRefusal } from "./result.ts";
-import { removeTree } from "./snapshot.ts";
+import { removeTree, type Snapshot } from "./snapshot.ts";
 import {
 	type CommandFailed,
 	type RunEvent,
@@ -32,27 +32,25 @@ import { InputRefusal, takeInput } from "./workspace.ts";
 export const SPEND_CAP_USD = 5;
 export const RUN_WALL_MS = 60 * 60_000;
 export const DEFAULT_MODEL = "claude-sonnet-5-5";
-/** The most changed paths a record keeps. */
 const MAX_CHANGED = 200;
 const MAX_DETAIL = 500;
 
 export interface TaskOptions {
 	readonly docker: Docker;
 	readonly git: Git;
-	/** The run's files, made by `createRun`: the task, repository, model and cap are read there. */
+	/** From `createRun`; task, repository, model and cap are read from its record. */
 	readonly files: RunFiles;
 	readonly key: string;
 	readonly user: { readonly uid: number; readonly gid: number };
-	/** Aborted by `stop` or Ctrl-C. The run then ends `stopped`. */
+	/** `stop` or Ctrl-C; the run then ends `stopped`. */
 	readonly signal?: AbortSignal;
 	readonly wallMs?: number;
 	readonly agentWallSeconds?: number;
-	/** Images by id, built when not given. */
+	/** Image ids; built when not given. */
 	readonly images?: { readonly agent: string; readonly proxy: string };
 	readonly onEvent?: (event: RunEvent) => void;
 }
 
-/** How a run ended, and what it leaves in the record. */
 type Ending = Decision & Partial<Pick<RunRecord, "failed">>;
 
 class Aborted extends Error {}
@@ -74,54 +72,43 @@ function commandFailed(
 	commands: readonly string[],
 	failure: CommandFailure,
 ): CommandFailed {
-	return {
-		step,
-		command: commands[failure.index] ?? "",
-		code: failure.code,
-		timedOut: failure.timedOut,
-		stdoutTail: failure.stdoutTail,
-		stderrTail: failure.stderrTail,
-	};
+	// Field by field: the record does not keep a result's `result`.
+	const { index, code, timedOut, stdoutTail, stderrTail } = failure;
+	return { step, command: commands[index] ?? "", code, timedOut, stdoutTail, stderrTail };
 }
 
 const detailOf = (text: string): string => headBytes(text.trim(), MAX_DETAIL);
 
-/** How an error that ended the run reads in its record. */
 function failureOf(error: unknown): Ending {
 	if (error instanceof InputRefusal) {
-		const detail = error.detail === undefined ? error.reason : `${error.reason}: ${error.detail}`;
-		return { outcome: "failed", reason: "input_refused", detail: detailOf(detail) };
+		return { outcome: "failed", reason: "input_refused", detail: detailOf(error.summary) };
 	}
 	if (error instanceof ConfigError) {
 		return { outcome: "failed", reason: "config", detail: detailOf(error.message) };
 	}
 	if (error instanceof ResultRefusal) {
-		const detail = error.detail === undefined ? error.reason : `${error.reason}: ${error.detail}`;
-		return { outcome: "failed", reason: "result_refused", detail: detailOf(detail) };
+		return { outcome: "failed", reason: "result_refused", detail: detailOf(error.summary) };
 	}
 	const message = error instanceof Error ? error.message : String(error);
 	return { outcome: "failed", reason: "error", detail: detailOf(message) };
 }
 
-/**
- * Runs a task to its outcome: input, setup, the agent, the result commit and `hull/<id>`, then its
- * checks and verify. What the run made in Docker and on disk is removed however it ends. Never
- * rejects; the outcome is in the record it returns.
- */
+/** Never rejects: the outcome is in the record. Docker and disk leftovers are always removed. */
 export async function runTask(options: TaskOptions): Promise<RunRecord> {
 	const { docker, files } = options;
 	const run = files.record().id;
 	const wall = AbortSignal.timeout(options.wallMs ?? RUN_WALL_MS);
 	const signal = options.signal ? AbortSignal.any([options.signal, wall]) : wall;
 	const removeRun = () => docker.removeRun(run).catch(() => {});
-	// What runs in a container ends now; the step waiting on it returns, and the run stops after it.
+	// Containers end now; the waiting step returns, and the run stops after it.
 	const onAbort = () => void removeRun();
 	signal.addEventListener("abort", onAbort, { once: true });
 	const check = () => {
 		if (signal.aborted) throw new Aborted();
 	};
-	// Nothing starts once the run is stopped, and what started as it stopped is ended at once.
+	// Nothing starts once stopped; anything that started during the stop is ended at once.
 	const guarded: Docker = {
+		...docker,
 		async createNetwork(id, kind) {
 			check();
 			return docker.createNetwork(id, kind);
@@ -135,10 +122,6 @@ export async function runTask(options: TaskOptions): Promise<RunRecord> {
 			}
 			return container;
 		},
-		removeRun: (id) => docker.removeRun(id),
-		sweep: () => docker.sweep(),
-		runner: () => docker.runner(),
-		builder: () => docker.builder(),
 	};
 	const scratch = path.join(files.dir, SCRATCH_DIR);
 	let ending: Ending;
@@ -158,7 +141,7 @@ export async function runTask(options: TaskOptions): Promise<RunRecord> {
 			removeTree(scratch);
 		} catch {}
 	}
-	// The event first: `show --follow` stops at the record's end, and then reads the events once more.
+	// Event first: `show --follow` stops at the record's end, then reads events once more.
 	options.onEvent?.(files.event("end", [ending.outcome, ending.reason].filter(Boolean).join(": ")));
 	return files.update({ state: "ended", endedAt: new Date().toISOString(), ...ending });
 }
@@ -206,7 +189,7 @@ async function steps(options: TaskOptions, scratch: string, check: () => void): 
 			detail: `${done.paths.join(", ")}${more}`,
 		};
 	}
-	const { snapshot } = done;
+	const step = { ...base, snapshot: done.snapshot };
 
 	say("agent", `${record.model}${record.effort ? ` (${record.effort})` : ""}`);
 	const agentWall = options.agentWallSeconds ?? AGENT_WALL_SECONDS;
@@ -218,7 +201,7 @@ async function steps(options: TaskOptions, scratch: string, check: () => void): 
 		networks,
 		key: options.key,
 		capUsd: record.capUsd,
-		// The agent's wall, and time to start it.
+		// Plus time to start it.
 		wallSeconds: agentWall + 120,
 	});
 	let ran: AgentRun;
@@ -231,8 +214,7 @@ async function steps(options: TaskOptions, scratch: string, check: () => void): 
 			builtIn: BUILT_IN_REFUSED,
 		});
 		ran = await runAgent({
-			...base,
-			snapshot,
+			...step,
 			networks,
 			proxy,
 			prompt,
@@ -246,7 +228,7 @@ async function steps(options: TaskOptions, scratch: string, check: () => void): 
 	}
 	try {
 		check();
-		// The proxy refuses only once the meter reached the cap. An upstream 402 is the account's.
+		// The proxy refuses only at the cap; an upstream 402 is the account's.
 		const spendCapped = proxy.spent() >= Math.round(record.capUsd * 1_000_000);
 		const agentEnded = ran.exit.timedOut
 			? "timeout"
@@ -259,7 +241,7 @@ async function steps(options: TaskOptions, scratch: string, check: () => void): 
 		if (early.outcome === "failed") {
 			return { ...early, detail: detailOf(ran.stream.text || ran.stderrTail) };
 		}
-		return await finish(options, { input, config, snapshot, base, ran, facts, say, check });
+		return await finish(options, { config, step, ran, facts, say, check });
 	} finally {
 		removeTree(ran.dir);
 	}
@@ -268,10 +250,8 @@ async function steps(options: TaskOptions, scratch: string, check: () => void): 
 async function finish(
 	options: TaskOptions,
 	at: {
-		readonly input: Awaited<ReturnType<typeof takeInput>>;
-		readonly config: Awaited<ReturnType<typeof readConfig>>;
-		readonly snapshot: Parameters<typeof verify>[0]["snapshot"];
-		readonly base: Omit<Parameters<typeof verify>[0], "snapshot" | "commands">;
+		readonly config: RepoConfig;
+		readonly step: Omit<CheckOptions, "commands"> & { readonly snapshot: Snapshot };
 		readonly ran: AgentRun;
 		readonly facts: Facts;
 		readonly say: (step: string, text: string) => void;
@@ -279,7 +259,8 @@ async function finish(
 	},
 ): Promise<Ending> {
 	const { git, files } = options;
-	const { input, config, snapshot, base, say, check } = at;
+	const { config, step, say, check } = at;
+	const { input, snapshot } = step;
 	const record = files.record();
 
 	say("result", "making the result commit");
@@ -299,8 +280,8 @@ async function finish(
 		changed: changed.slice(0, MAX_CHANGED),
 		changedMore: Math.max(0, changed.length - MAX_CHANGED),
 	});
-	// Now, before any check: a run stopped or failed from here on still leaves its commit. It reads
-	// as unverified unless the run is delivered.
+	// Before any check, so a run stopped or failed from here still leaves its commit, unverified
+	// unless delivered.
 	const ref = await writeBranch(git, { source: record.repo, input, run: record.id, commit });
 	const branch = ref.replace(/^refs\/heads\//, "");
 	files.update({ branch });
@@ -316,7 +297,7 @@ async function finish(
 	let failed: CommandFailed | undefined;
 	if (verifyCounts(facts)) {
 		say("verify", `${config.verify.length} commands`);
-		const checked = await verify({ ...base, snapshot, commit, commands: config.verify });
+		const checked = await verify({ ...step, commit, commands: config.verify });
 		check();
 		if (checked.result === "failed") failed = commandFailed("verify", config.verify, checked);
 		facts = { ...facts, verifyFailed: failed !== undefined };

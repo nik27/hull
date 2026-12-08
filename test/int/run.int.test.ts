@@ -1,10 +1,8 @@
-import { existsSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, inject, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { runTask, type TaskOptions } from "../../src/kernel/run.ts";
-import { removeTree } from "../../src/kernel/snapshot.ts";
 import {
 	createRun,
 	newRunId,
@@ -13,43 +11,39 @@ import {
 	readEvents,
 	SCRATCH_DIR,
 } from "../../src/kernel/store.ts";
-import { makeRepo, sh } from "../unit/support/repo.ts";
+import { record as recordWith } from "../unit/support/record.ts";
+import { makeRepo, sh, tempDir } from "../unit/support/repo.ts";
 import { FAKE_KEY, host, OWNER, out, USER } from "./support/containers.ts";
 
-let dir: string;
-beforeEach(() => {
-	dir = mkdtempSync(path.join(tmpdir(), "hull-run-"));
-});
-afterEach(() => removeTree(dir));
+const dir = tempDir("hull-run-");
+
+const newRecord = (repo: string, task: string) =>
+	createRun(
+		path.join(dir(), "home"),
+		recordWith({
+			id: newRunId(),
+			owner: OWNER,
+			startedAt: new Date().toISOString(),
+			task,
+			repo,
+			capUsd: 1,
+		}),
+	);
 
 interface Case {
-	/** What the fake agent does. */
 	readonly script?: object;
 	readonly setup?: readonly string[];
 	readonly verify?: readonly string[];
 	readonly options?: Partial<TaskOptions>;
 }
 
-/** Runs a task on a new repository, with the fake agent, to its end. */
 async function runCase(test: Case) {
 	const config = { setup: test.setup ?? [], verify: test.verify ?? ["test -f b.txt"] };
-	const source = makeRepo(path.join(dir, "src"), {
+	const source = makeRepo(path.join(dir(), "src"), {
 		"a.txt": "a\n",
 		".hull.json": JSON.stringify(config),
 	});
-	const home = path.join(dir, "home");
-	const files = createRun(home, {
-		id: newRunId(),
-		state: "running",
-		owner: OWNER,
-		startedAt: new Date().toISOString(),
-		task: `FAKE:${JSON.stringify(test.script ?? {})}`,
-		repo: source,
-		ref: "HEAD",
-		model: "claude-sonnet-5-5",
-		capUsd: 1,
-		spent: 0,
-	});
+	const files = newRecord(source, `FAKE:${JSON.stringify(test.script ?? {})}`);
 	const seen: RunEvent[] = [];
 	const record = await runTask({
 		docker: host,
@@ -64,12 +58,12 @@ async function runCase(test: Case) {
 			test.options?.onEvent?.(event);
 		},
 	});
-	const steps = readEvents(home, record.id).events.map((event) => event.step);
+	const steps = readEvents(path.join(dir(), "home"), record.id).events.map((event) => event.step);
 	expect(seen.map((event) => event.step)).toEqual(steps);
 	return { record, source, files, steps };
 }
 
-/** Nothing of the run is left in Docker or on disk. */
+/** Nothing left in Docker or on disk. */
 function leftNothing(record: RunRecord, dir: string) {
 	const filter = ["--filter", `label=hull.run=${record.id}`, "--format", "{{.ID}}"];
 	expect(out(["ps", "--all", ...filter])).toBe("");
@@ -168,19 +162,8 @@ describe("runTask", () => {
 	});
 
 	it("fails on a missing .hull.json, before anything runs", async () => {
-		const source = makeRepo(path.join(dir, "bare"), { "a.txt": "a\n" });
-		const files = createRun(path.join(dir, "home"), {
-			id: newRunId(),
-			state: "running",
-			owner: OWNER,
-			startedAt: new Date().toISOString(),
-			task: "t",
-			repo: source,
-			ref: "HEAD",
-			model: "claude-sonnet-5-5",
-			capUsd: 1,
-			spent: 0,
-		});
+		const source = makeRepo(path.join(dir(), "bare"), { "a.txt": "a\n" });
+		const files = newRecord(source, "t");
 		const record = await runTask({
 			docker: host,
 			git: gitRunner(),
@@ -226,7 +209,7 @@ describe("runTask", () => {
 			setup: ["sleep 60"],
 			options: {
 				signal: controller.signal,
-				// Before setup's checkout: nothing of the run is in Docker yet.
+				// Before setup's checkout, so nothing of the run is in Docker yet.
 				onEvent: (event) => {
 					if (event.step === "setup") controller.abort();
 				},

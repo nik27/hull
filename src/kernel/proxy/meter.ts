@@ -1,24 +1,20 @@
+import { isObject, type Json } from "./guard.ts";
 import type { Usage } from "./prices.ts";
 
-/** What a response said about itself. */
 export interface Reading {
 	readonly model: string | undefined;
 	readonly usage: Usage | undefined;
-	/** The message reached its end. */
 	readonly complete: boolean;
-	/** The message started: an error before that is not billed. */
+	/** An error before the start is not billed. */
 	readonly started: boolean;
-	/** The stream reported an error. */
 	readonly errored: boolean;
 }
 
-type Json = Record<string, unknown>;
-const isObject = (v: unknown): v is Json =>
-	typeof v === "object" && v !== null && !Array.isArray(v);
-const count = (v: unknown) =>
+/** A non-negative integer, or `undefined`. */
+export const count = (v: unknown) =>
 	Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : undefined;
 
-/** The usage object of the API, or undefined when a count is missing or not a count. */
+/** `undefined` when any count is missing or invalid. */
 function usageOf(u: Json): Usage | undefined {
 	const input = count(u.input_tokens);
 	const output = count(u.output_tokens);
@@ -47,7 +43,7 @@ function merge(into: Json, from: unknown): void {
 	for (const [k, v] of Object.entries(from)) if (v !== null && v !== undefined) into[k] = v;
 }
 
-/** Reads the usage of a response as it passes. `push` takes its bytes, `finish` the verdict. */
+/** `push` takes response bytes as they pass, `finish` gives the verdict. */
 export function meter(contentType: string | undefined) {
 	const sse = /^text\/event-stream\b/i.test(contentType ?? "");
 	const decoder = new TextDecoder();

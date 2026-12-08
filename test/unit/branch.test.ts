@@ -1,25 +1,23 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { BranchExists, writeBranch } from "../../src/kernel/branch.ts";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { makeResult } from "../../src/kernel/result.ts";
-import { checkout, type Input, takeInput } from "../../src/kernel/workspace.ts";
-import { makeRepo, sh } from "./support/repo.ts";
+import { checkout, type Input } from "../../src/kernel/workspace.ts";
+import { makeRepo, sh, takeHead, tempDir } from "./support/repo.ts";
 
 const git = gitRunner();
-let dir: string;
+const dir = tempDir("hull-branch-");
 let source: string;
 let input: Input;
 let commit: string;
 
 beforeEach(async () => {
-	dir = mkdtempSync(path.join(tmpdir(), "hull-branch-"));
-	source = makeRepo(path.join(dir, "src"), { "a.txt": "a\n" });
+	source = makeRepo(path.join(dir(), "src"), { "a.txt": "a\n" });
 	sh(source, "commit", "--quiet", "--allow-empty", "-m", "second");
-	input = await takeInput(git, { source, ref: "HEAD", hostGit: path.join(dir, "host.git") });
-	const work = path.join(dir, "work");
+	input = await takeHead(dir(), source);
+	const work = path.join(dir(), "work");
 	await checkout(git, input, work);
 	writeFileSync(path.join(work, "a.txt"), "by the agent\n");
 	const snapshot = { work, home: work, paths: [], executable: [] };
@@ -27,7 +25,6 @@ beforeEach(async () => {
 	if (result.kind !== "made") throw new Error();
 	commit = result.commit;
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("writeBranch", () => {
 	it("creates hull/<run> at the result, and changes nothing else of the source", async () => {
@@ -64,7 +61,7 @@ describe("writeBranch", () => {
 	});
 
 	it("runs none of the source's hooks", async () => {
-		const marker = path.join(dir, "ran");
+		const marker = path.join(dir(), "ran");
 		const hooks = path.join(source, ".git/hooks");
 		for (const hook of [
 			"reference-transaction",

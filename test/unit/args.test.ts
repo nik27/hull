@@ -18,7 +18,6 @@ const SPEC: ContainerSpec = {
 	limits: { memoryMb: 512, cpus: 1.5, pids: 100, wallSeconds: 60 },
 };
 const args = (part: Partial<ContainerSpec> = {}) => runArgs({ ...SPEC, ...part }, "n-1", "own-1");
-/** The values given to an option, in order. */
 const values = (list: string[], option: string) =>
 	list.flatMap((arg, i) => (arg === option ? [list[i + 1]] : []));
 

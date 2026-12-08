@@ -1,8 +1,8 @@
 import path from "node:path";
 import type { Git } from "./git.ts";
-import { type Input, listTree, readBlob } from "./workspace.ts";
+import { type Input, isRegular, readBlob, treeEntry } from "./workspace.ts";
 
-/** Files, by name at any depth and without case, that say what gets installed. */
+/** Matched by name at any depth, case-insensitive. */
 export const DEPENDENCY_FILES = new Set(
 	[
 		// npm, pnpm, yarn, bun
@@ -35,7 +35,6 @@ export const DEPENDENCY_FILES = new Set(
 	].map((name) => name.toLowerCase()),
 );
 
-/** The keys of a `package.json` that change what is installed. */
 export const DEPENDENCY_KEYS = [
 	"dependencies",
 	"devDependencies",
@@ -57,13 +56,11 @@ const isDependencyFile = (file: string) => {
 	return DEPENDENCY_FILES.has(name) || /^requirements.*\.(txt|in)$/.test(name);
 };
 
-/** A `package.json`'s dependency keys as one comparable text, or `undefined` when it is unreadable. */
+/** Comparable text, or `undefined` when unreadable. */
 async function dependencyKeys(git: Git, input: Input, commit: string, file: string) {
-	const [entry] = (await listTree(git, input.hostGit, commit, [file])).filter(
-		(e) => e.path === file,
-	);
+	const entry = await treeEntry(git, input.hostGit, commit, file);
 	if (entry === undefined) return JSON.stringify(DEPENDENCY_KEYS.map(() => null));
-	if (entry.mode !== "100644" && entry.mode !== "100755") return undefined;
+	if (!isRegular(entry.mode)) return undefined;
 	const blob = await readBlob(git, input.hostGit, entry.id, MAX_MANIFEST);
 	if (blob === undefined) return undefined;
 	try {
@@ -77,9 +74,8 @@ async function dependencyKeys(git: Git, input: Input, commit: string, file: stri
 }
 
 /**
- * The first changed path that changes what gets installed: a lockfile or manifest, or a
- * `package.json` whose dependency keys changed or that can no longer be read. Setup never runs again
- * on what the agent wrote, so verify would test against the old dependencies.
+ * Setup never reruns on the agent's work, so verify would test against the old dependencies. An
+ * unreadable `package.json` counts as changed.
  */
 export async function dependencyChange(
 	git: Git,

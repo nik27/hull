@@ -1,15 +1,21 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { inject } from "vitest";
+import { type CheckOptions, setup } from "../../../src/kernel/checks.ts";
 import { dockerEnv } from "../../../src/kernel/docker/cli.ts";
-import { docker } from "../../../src/kernel/docker/docker.ts";
+import { type Docker, docker } from "../../../src/kernel/docker/docker.ts";
 import { ownerOf } from "../../../src/kernel/docker/owner.ts";
 import { createRunNetworks, type RunNetworks } from "../../../src/kernel/docker/peer.ts";
 import type { ContainerSpec, Network, RunId } from "../../../src/kernel/docker/spec.ts";
+import { gitRunner } from "../../../src/kernel/git.ts";
 import { type RunProxy, startProxy } from "../../../src/kernel/model-proxy.ts";
+import type { Snapshot } from "../../../src/kernel/snapshot.ts";
+import { makeRepo, takeHead } from "../../unit/support/repo.ts";
 
 export const ENV = dockerEnv(process.env);
 export const host = docker({ env: ENV });
@@ -18,7 +24,7 @@ export const OWNER = ownerOf(process.pid);
 export const newRun = (): RunId => `t-${randomUUID()}`;
 export const support = (name: string) => path.join(import.meta.dirname, name);
 
-/** Runs docker and returns its output; stderr is kept out of the test's. */
+/** Keeps stderr out of the test's. */
 export const out = (args: string[]): string =>
 	execFileSync("docker", args, {
 		encoding: "utf8",
@@ -26,7 +32,7 @@ export const out = (args: string[]): string =>
 		maxBuffer: 64 * 1024 * 1024,
 	}).trim();
 
-/** The labels that make something the test's own: removed with the run, or as a leftover. */
+/** Removed with the run, or as a leftover. */
 export const labels = (run: RunId, owner: string = OWNER) => [
 	"--label",
 	`hull.run=${run}`,
@@ -49,10 +55,10 @@ export function agentSpec(run: RunId, part: Partial<ContainerSpec> = {}): Contai
 	};
 }
 
-/** A key that is no key: the API refuses it, and nothing is charged. */
+/** Not a real key: the API refuses it, and nothing is charged. */
 export const FAKE_KEY = `sk-ant-api03-hull-test-${randomUUID()}`;
 
-/** A run's networks, with its model proxy at the peer's address. */
+/** With the model proxy at the peer's address. */
 export async function startPeer(run: RunId): Promise<RunNetworks & { proxy: RunProxy }> {
 	const networks = await createRunNetworks(host, run);
 	const proxy = await startProxy(host, {
@@ -66,32 +72,65 @@ export async function startPeer(run: RunId): Promise<RunNetworks & { proxy: RunP
 	return { ...networks, proxy };
 }
 
-/** Runs a support script in a sealed container to its end and parses what it printed. */
+/** Returns a function giving the text so far. */
+export function collect(stream: Readable): () => string {
+	let text = "";
+	stream.setEncoding("utf8").on("data", (chunk: string) => {
+		text += chunk;
+	});
+	return () => text;
+}
+
+export async function finish(spec: ContainerSpec, d: Docker = host) {
+	const started = await d.start(spec);
+	const [stdout, stderr] = [collect(started.stdout), collect(started.stderr)];
+	started.stdin.end();
+	// Awaited first: `{ stdout: stdout(), ...(await exit) }` would read stdout too early.
+	const exit = await started.exit;
+	return { stdout: stdout(), stderr: stderr(), ...exit };
+}
+
+/** In a sealed container; parses what it printed. */
 export async function runScript(
 	run: RunId,
 	networks: Network[],
 	script: string,
 	args: string[],
 ): Promise<unknown> {
-	const container = await host.start(
+	const { code, stdout, stderr } = await finish(
 		agentSpec(run, {
 			command: ["node", "/s.mjs", ...args],
 			mounts: [{ host: support(script), container: "/s.mjs", readOnly: true }],
 			networks: networks.map(({ name }) => ({ network: name })),
 		}),
 	);
-	let stdout = "";
-	let stderr = "";
-	container.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-		stdout += chunk;
-	});
-	container.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-		stderr += chunk;
-	});
-	container.stdin.end();
-	const { code } = await container.exit;
 	if (code !== 0) throw new Error(`${script} exited ${code}: ${stderr}`);
 	return JSON.parse(stdout);
+}
+
+/** A repository in `dir` and step options on its HEAD. */
+export async function stepOptions(dir: string, run: RunId, files: Record<string, string>) {
+	const source = makeRepo(path.join(dir, "src"), files);
+	const root = path.join(dir, "run");
+	mkdirSync(root);
+	const options: CheckOptions = {
+		docker: host,
+		git: gitRunner(),
+		run,
+		image: inject("agentImageId"),
+		input: await takeHead(dir, source),
+		user: USER,
+		commands: [],
+		root,
+	};
+	return { source, options };
+}
+
+/** Setup must pass. */
+export async function setUp(options: CheckOptions, commands: string[]): Promise<Snapshot> {
+	const result = await setup({ ...options, commands });
+	if (result.result !== "passed") throw new Error(`setup: ${JSON.stringify(result)}`);
+	return result.snapshot;
 }
 
 export interface Target {
@@ -109,7 +148,7 @@ export interface Probed {
 
 const script = (name: string) => ["--mount", `type=bind,src=${support(name)},dst=/s.mjs,readonly`];
 
-/** Probes from a container that nothing isolates but the network it is given. */
+/** Nothing isolates the container but the network it is given. */
 export async function probeFrom(run: RunId, network: string, target: Target): Promise<Probed> {
 	// Not synchronous: some targets are served by this very process.
 	const { stdout } = await promisify(execFile)("docker", [
@@ -128,7 +167,6 @@ export async function probeFrom(run: RunId, network: string, target: Target): Pr
 	return JSON.parse(stdout) as Probed;
 }
 
-/** Waits until a container's log passes `check`, and returns the log. */
 export async function logged(id: string, check: (text: string) => boolean): Promise<string> {
 	const end = performance.now() + 20_000;
 	for (;;) {
@@ -139,7 +177,7 @@ export async function logged(id: string, check: (text: string) => boolean): Prom
 	}
 }
 
-/** Listens, on the Docker host's own network, on ports no test chose. */
+/** On the Docker host's own network, on ports no test chose. */
 export async function plantOnHost(run: RunId) {
 	const nonce = randomUUID();
 	const id = out([
@@ -157,7 +195,7 @@ export async function plantOnHost(run: RunId) {
 	return { nonce, ...ports };
 }
 
-/** A network of the run that hull did not seal. Returns its name and its gateway. */
+/** Not sealed by hull. Returns its name and gateway. */
 export function plantNetwork(run: RunId, options: string[]) {
 	const name = `hull-planted-${randomUUID()}`;
 	out(["network", "create", ...labels(run), ...options, name]);
@@ -169,8 +207,8 @@ export const defaultGateway = () =>
 	out(["network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", "bridge"]);
 
 /**
- * A port of this machine, as a database's would be. Docker Desktop passes containers on to loopback;
- * elsewhere the bridge's own address is the host.
+ * Like a local database's port. Docker Desktop forwards containers to loopback; elsewhere the
+ * bridge's own address is the host.
  */
 export async function plantInProcess() {
 	const nonce = randomUUID();

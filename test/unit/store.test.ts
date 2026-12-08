@@ -1,14 +1,7 @@
-import {
-	appendFileSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { RUN_ID } from "../../src/kernel/docker/spec.ts";
 import {
 	createRun,
@@ -23,12 +16,9 @@ import {
 	settled,
 } from "../../src/kernel/store.ts";
 import { record } from "./support/record.ts";
+import { tempDir } from "./support/repo.ts";
 
-let home: string;
-beforeEach(() => {
-	home = mkdtempSync(path.join(tmpdir(), "hull-store-"));
-});
-afterEach(() => rmSync(home, { recursive: true, force: true }));
+const home = tempDir("hull-store-");
 
 describe("ids and home", () => {
 	it("makes a sortable id that is a run id and a branch name", () => {
@@ -41,7 +31,7 @@ describe("ids and home", () => {
 	it("reads only ids of its own shape", () => {
 		for (const bad of ["../x", "20261208-090503-ab01/..", "x", "20261208-090503-AB01"]) {
 			expect(isRunId(bad)).toBe(false);
-			expect(readRecord(home, bad)).toBeUndefined();
+			expect(readRecord(home(), bad)).toBeUndefined();
 		}
 	});
 
@@ -54,46 +44,46 @@ describe("ids and home", () => {
 
 describe("createRun", () => {
 	it("writes the record whole on every change and appends events", () => {
-		const files = createRun(home, record());
+		const files = createRun(home(), record());
 		files.update({ spent: 1500 });
 		files.event("setup", "2 commands", new Date("2026-12-08T10:16:00Z"));
-		expect(readRecord(home, record().id)).toMatchObject({ spent: 1500, task: "add a test" });
+		expect(readRecord(home(), record().id)).toMatchObject({ spent: 1500, task: "add a test" });
 		expect(readdirSync(files.dir).sort()).toEqual([EVENTS_FILE, "run.json"]);
-		expect(readEvents(home, record().id).events).toEqual([
+		expect(readEvents(home(), record().id).events).toEqual([
 			{ at: "2026-12-08T10:16:00.000Z", step: "setup", text: "2 commands" },
 		]);
 	});
 
 	it("refuses a run that is already there", () => {
-		createRun(home, record());
-		expect(() => createRun(home, record())).toThrow(/EEXIST/);
+		createRun(home(), record());
+		expect(() => createRun(home(), record())).toThrow(/EEXIST/);
 	});
 });
 
 describe("readEvents", () => {
 	it("reads from an offset and leaves a cut last line for later", () => {
-		const files = createRun(home, record());
+		const files = createRun(home(), record());
 		files.event("input", "a");
-		const first = readEvents(home, record().id);
+		const first = readEvents(home(), record().id);
 		expect(first.events.map((e) => e.text)).toEqual(["a"]);
 		const file = path.join(files.dir, EVENTS_FILE);
 		appendFileSync(file, '{"at":"x","step":"agent","text":"b"}\n{"at":"x","st');
-		const second = readEvents(home, record().id, first.next);
+		const second = readEvents(home(), record().id, first.next);
 		expect(second.events.map((e) => e.text)).toEqual(["b"]);
 		appendFileSync(file, 'ep":"verify","text":"c"}\nnot json\n');
-		expect(readEvents(home, record().id, second.next).events.map((e) => e.text)).toEqual(["c"]);
+		expect(readEvents(home(), record().id, second.next).events.map((e) => e.text)).toEqual(["c"]);
 	});
 });
 
 describe("listRuns", () => {
 	it("lists readable runs newest first and skips anything else", () => {
-		createRun(home, record({ id: "20261208-101500-ab12" }));
-		createRun(home, record({ id: "20261209-080000-0000" }));
-		createRun(home, record({ id: "20261201-235959-ffff" }));
-		mkdirSync(path.join(runsDir(home), "20261210-000000-0000"));
-		writeFileSync(path.join(runsDir(home), "20261210-000000-0000", "run.json"), "{");
-		mkdirSync(path.join(runsDir(home), "notes"));
-		expect(listRuns(home).map((r) => r.id)).toEqual([
+		createRun(home(), record({ id: "20261208-101500-ab12" }));
+		createRun(home(), record({ id: "20261209-080000-0000" }));
+		createRun(home(), record({ id: "20261201-235959-ffff" }));
+		mkdirSync(path.join(runsDir(home()), "20261210-000000-0000"));
+		writeFileSync(path.join(runsDir(home()), "20261210-000000-0000", "run.json"), "{");
+		mkdirSync(path.join(runsDir(home()), "notes"));
+		expect(listRuns(home()).map((r) => r.id)).toEqual([
 			"20261209-080000-0000",
 			"20261208-101500-ab12",
 			"20261201-235959-ffff",
@@ -101,16 +91,16 @@ describe("listRuns", () => {
 	});
 
 	it("skips a record with a field missing or of the wrong type", () => {
-		const files = createRun(home, record());
+		const files = createRun(home(), record());
 		const { task: _, ...noTask } = record();
 		for (const bad of [noTask, { ...record(), spent: "0" }, { ...record(), capUsd: null }]) {
 			writeFileSync(path.join(files.dir, "run.json"), JSON.stringify(bad));
-			expect(listRuns(home)).toEqual([]);
+			expect(listRuns(home())).toEqual([]);
 		}
 	});
 
 	it("is empty with no store", () => {
-		expect(listRuns(path.join(home, "none"))).toEqual([]);
+		expect(listRuns(path.join(home(), "none"))).toEqual([]);
 	});
 });
 

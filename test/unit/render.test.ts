@@ -4,10 +4,9 @@ import type { RunRecord } from "../../src/kernel/store.ts";
 import { safeText } from "../../src/kernel/text.ts";
 import { record } from "./support/record.ts";
 
-/** A control character other than tab and newline, or a direction override. */
 const UNSAFE = /(?![\t\n])\p{Cc}|\u202e/u;
 
-/** Text that would move the cursor, retitle the window, plant a link and reverse the line. */
+/** Moves the cursor, retitles the window, plants a link and reverses the line. */
 const HOSTILE =
 	"a\x1b[2J\x1b[1;1Hb\x1b]0;title\x07c\x1b]8;;https://x\x1b\\d\x1bP1$r\x1b\\e\u202ef\r\x9b31mg\x1b";
 
@@ -15,7 +14,7 @@ describe("safeText", () => {
 	it("leaves no escape, control or direction character", () => {
 		expect(safeText(HOSTILE)).toBe("abcdef31mg");
 		expect(safeText("x\x1b]52;c;aGk=\x07y")).toBe("xy");
-		// With no terminator, only the introducer goes: nothing after it is hidden.
+		// Unterminated: only the introducer goes, so nothing after it is hidden.
 		expect(safeText("x\x1b]0;hidden?")).toBe("x0;hidden?");
 		expect(safeText("x\x1bPq rest\x1b_and")).toBe("xq restand");
 		expect(safeText("tab\tand\nline")).toBe("tab\tand\nline");

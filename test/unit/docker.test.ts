@@ -1,7 +1,6 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { type DockerRunner, dockerEnv } from "../../src/kernel/docker/cli.ts";
 import { docker } from "../../src/kernel/docker/docker.ts";
 import { assertEngine } from "../../src/kernel/docker/engine.ts";
@@ -13,6 +12,7 @@ import {
 	subnetAt,
 } from "../../src/kernel/docker/networks.ts";
 import { ownerIsDead, ownerOf, startOf } from "../../src/kernel/docker/owner.ts";
+import { tempDir } from "./support/repo.ts";
 
 const ok = { code: 0, stdout: "", stderr: "" };
 
@@ -125,36 +125,32 @@ describe("owners", () => {
 });
 
 describe("the daemon", () => {
-	let dir: string;
+	const dir = tempDir("hull-docker-");
 	beforeEach(() => {
-		dir = mkdtempSync(path.join(tmpdir(), "hull-docker-"));
-		writeFileSync(path.join(dir, "host"), "unix:///a.sock");
-		// A docker that says how it was run. Its current context is the one in the file.
+		writeFileSync(path.join(dir(), "host"), "unix:///a.sock");
+		// Records how it was run; its current context is the one in the file.
 		const script = `#!/bin/sh
-echo "$DOCKER_HOST|$DOCKER_CONFIG|$DOCKER_BUILDKIT $*" >> "${dir}/calls"
+echo "$DOCKER_HOST|$DOCKER_CONFIG|$DOCKER_BUILDKIT $*" >> "${dir()}/calls"
 case "$1" in
-	context) cat "${dir}/host";;
+	context) cat "${dir()}/host";;
 	version) echo \${VERSION:-29.0.0};;
 esac
 `;
-		writeFileSync(path.join(dir, "docker"), script);
-		chmodSync(path.join(dir, "docker"), 0o755);
-	});
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+		writeFileSync(path.join(dir(), "docker"), script);
+		chmodSync(path.join(dir(), "docker"), 0o755);
 	});
 
-	const calls = () => readFileSync(path.join(dir, "calls"), "utf8").trimEnd().split("\n");
+	const calls = () => readFileSync(path.join(dir(), "calls"), "utf8").trimEnd().split("\n");
 	const make = (env: Record<string, string> = {}) =>
 		docker({
-			env: { PATH: `${dir}:${process.env.PATH}`, DOCKER_CONFIG: "/mine", ...env },
+			env: { PATH: `${dir()}:${process.env.PATH}`, DOCKER_CONFIG: "/mine", ...env },
 			owner: "1.a",
 		});
 
 	it("is asked for once; later commands go to it, without the CLI's config but for builds", async () => {
 		const d = make();
 		await d.createNetwork("r1", "sealed");
-		writeFileSync(path.join(dir, "host"), "unix:///b.sock");
+		writeFileSync(path.join(dir(), "host"), "unix:///b.sock");
 		await d.removeRun("r1");
 		await (await d.builder())(["build", "."]);
 		const [first, ...rest] = calls();
@@ -166,8 +162,8 @@ esac
 
 	it("makes nothing on an old Engine, but can still clean up", async () => {
 		writeFileSync(
-			path.join(dir, "docker"),
-			`#!/bin/sh\n[ "$1" = context ] && cat "${dir}/host"\n[ "$1" = version ] && echo 27.5.1\nexit 0\n`,
+			path.join(dir(), "docker"),
+			`#!/bin/sh\n[ "$1" = context ] && cat "${dir()}/host"\n[ "$1" = version ] && echo 27.5.1\nexit 0\n`,
 		);
 		const d = make();
 		await expect(d.createNetwork("r1", "sealed")).rejects.toThrow("Docker Engine 28");

@@ -1,12 +1,10 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ConfigError, parseConfig, readConfig } from "../../src/kernel/config.ts";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { DEFAULT_BASE } from "../../src/kernel/image.ts";
-import { takeInput } from "../../src/kernel/workspace.ts";
+import { inputWith, tempDir } from "./support/repo.ts";
 
 const PIN = `ghcr.io/astral-sh/uv:python3.13-bookworm-slim@sha256:${"a".repeat(64)}`;
 const parse = (value: unknown) => parseConfig(Buffer.from(JSON.stringify(value)));
@@ -75,60 +73,42 @@ describe("parseConfig", () => {
 });
 
 describe("readConfig", () => {
-	let dir = "";
-	afterEach(() => rmSync(dir, { recursive: true, force: true }));
-	const env = {
-		PATH: process.env.PATH,
-		GIT_CONFIG_GLOBAL: "/dev/null",
-		GIT_AUTHOR_NAME: "t",
-		GIT_AUTHOR_EMAIL: "t@e",
-		GIT_COMMITTER_NAME: "t",
-		GIT_COMMITTER_EMAIL: "t@e",
-	};
-	const sh = (cwd: string, ...args: string[]) =>
-		execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-
-	async function inputWith(write: (root: string) => void) {
-		dir = mkdtempSync(path.join(tmpdir(), "hull-config-"));
-		const root = path.join(dir, "src");
-		mkdirSync(root);
-		sh(root, "init", "--quiet");
-		write(root);
-		sh(root, "add", "--all");
-		sh(root, "commit", "--quiet", "--allow-empty", "-m", "base");
-		return takeInput(gitRunner(), { source: root, ref: "HEAD", hostGit: path.join(dir, "h.git") });
-	}
+	const dir = tempDir("hull-config-");
 
 	it("reads the committed file, not the working tree's", async () => {
-		const input = await inputWith((root) =>
+		const input = await inputWith(dir(), (root) =>
 			writeFileSync(path.join(root, ".hull.json"), '{"verify":["pnpm test"]}'),
 		);
-		writeFileSync(path.join(dir, "src", ".hull.json"), '{"verify":["true"]}');
+		writeFileSync(path.join(dir(), "src", ".hull.json"), '{"verify":["true"]}');
 		expect((await readConfig(gitRunner(), input)).verify).toEqual(["pnpm test"]);
 	});
 
 	it("refuses a missing file, naming verify", async () => {
-		const input = await inputWith(() => {});
+		const input = await inputWith(dir(), () => {});
 		await expect(readConfig(gitRunner(), input)).rejects.toThrow(
 			"is missing; a repository needs one with verify",
 		);
 	});
 
 	it("refuses a link and a directory", async () => {
-		const linked = await inputWith((root) => {
+		const linked = await inputWith(dir(), (root) => {
 			writeFileSync(path.join(root, "real.json"), '{"verify":["x"]}');
 			symlinkSync("real.json", path.join(root, ".hull.json"));
 		});
 		await expect(readConfig(gitRunner(), linked)).rejects.toThrow("not a link");
-		const asDir = await inputWith((root) => {
-			mkdirSync(path.join(root, ".hull.json"));
-			writeFileSync(path.join(root, ".hull.json", "x"), "{}");
-		});
+		const asDir = await inputWith(
+			dir(),
+			(root) => {
+				mkdirSync(path.join(root, ".hull.json"));
+				writeFileSync(path.join(root, ".hull.json", "x"), "{}");
+			},
+			"as-dir",
+		);
 		await expect(readConfig(gitRunner(), asDir)).rejects.toThrow("is missing");
 	});
 
 	it("refuses a blob over 64 KiB without reading all of it", async () => {
-		const input = await inputWith((root) =>
+		const input = await inputWith(dir(), (root) =>
 			writeFileSync(path.join(root, ".hull.json"), " ".repeat(65_537)),
 		);
 		await expect(readConfig(gitRunner(), input)).rejects.toThrow("at most 65536 bytes");

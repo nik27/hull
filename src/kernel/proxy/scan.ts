@@ -1,7 +1,4 @@
-/**
- * Passes bytes on, holding back what could be the start of `secret`. `hit` means it was seen, and
- * nothing more may be passed on.
- */
+/** Holds back any possible start of `secret`. On `hit`, nothing more may be passed on. */
 export function secretScanner(secret: string) {
 	const needle = Buffer.from(secret);
 	let tail = Buffer.alloc(0);

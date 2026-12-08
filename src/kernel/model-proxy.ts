@@ -5,26 +5,21 @@ import type { RunId } from "./docker/spec.ts";
 import type { ProxyConfig } from "./proxy/main.ts";
 import type { ResponseLine, UsageLine } from "./proxy/server.ts";
 
-/** What a run's step containers are given: an address and a token that is worth nothing elsewhere. */
+/** Step containers get its address and a token worth nothing elsewhere. */
 export interface RunProxy {
 	readonly baseUrl: string;
 	readonly token: string;
-	/** In micro-dollars, as the proxy last told. */
+	/** Micro-dollars, as last reported. */
 	spent(): number;
-	/** One line per metered request, so far. */
 	usage(): readonly UsageLine[];
-	/** The status of every response from upstream, so far. */
+	/** Every upstream response status so far. */
 	statuses(): readonly number[];
-	/** Ends the proxy and returns what it metered. */
 	stop(): Promise<readonly UsageLine[]>;
 }
 
 const UP_MS = 30_000;
 
-/**
- * Starts a run's model proxy at the peer's address. The key reaches it over stdin only, so it is in
- * no argv, env file or `docker inspect`.
- */
+/** The key goes over stdin only, so it is in no argv, env file or `docker inspect`. */
 export async function startProxy(
 	docker: Docker,
 	options: {
@@ -34,7 +29,7 @@ export async function startProxy(
 		readonly key: string;
 		/** In dollars. */
 		readonly capUsd: number;
-		/** At least as long as every step the proxy serves. */
+		/** At least as long as every step it serves. */
 		readonly wallSeconds: number;
 	},
 ): Promise<RunProxy> {
@@ -48,7 +43,7 @@ export async function startProxy(
 		user: { uid: 65534, gid: 65534 },
 		env: {},
 		mounts: [],
-		// Bodies of up to 32 MiB, parsed and written again.
+		// Bodies up to 32 MiB are parsed and re-serialized.
 		limits: { memoryMb: 1024, cpus: 1, pids: 64, wallSeconds: options.wallSeconds },
 		networks: peerAttachments(options.networks),
 	});
@@ -63,19 +58,15 @@ export async function startProxy(
 
 	const lines: UsageLine[] = [];
 	const statuses: number[] = [];
-	let text = "";
-	let up: () => void = () => {};
-	const isUp = new Promise<void>((resolve) => {
-		up = resolve;
-	});
+	let pending = "";
+	const up = Promise.withResolvers<void>();
 	container.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-		text += chunk;
-		for (let end = text.indexOf("\n"); end >= 0; end = text.indexOf("\n")) {
-			const line = text.slice(0, end);
-			text = text.slice(end + 1);
+		const split = (pending + chunk).split("\n");
+		pending = split.pop() ?? "";
+		for (const line of split) {
 			try {
 				const value = JSON.parse(line) as { type?: unknown };
-				if (value.type === "up") up();
+				if (value.type === "up") up.resolve();
 				if (value.type === "usage") lines.push(value as UsageLine);
 				if (value.type === "response") statuses.push((value as ResponseLine).status);
 			} catch {}
@@ -85,7 +76,7 @@ export async function startProxy(
 	let timer: NodeJS.Timeout | undefined;
 	try {
 		await Promise.race([
-			isUp,
+			up.promise,
 			container.exit.then(({ code }) => {
 				throw new Error(`the model proxy exited ${code} before it was up`);
 			}),

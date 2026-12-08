@@ -1,13 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { BoundaryInContent, brief, repoInstructions } from "../../src/kernel/brief.ts";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { parseReport, readReport } from "../../src/kernel/report.ts";
 import { cleanText, headBytes } from "../../src/kernel/text.ts";
-import { takeInput } from "../../src/kernel/workspace.ts";
+import { inputWith, tempDir } from "./support/repo.ts";
 
 const RANDOM = new Uint8Array(16).fill(0xab);
 const ID = "ab".repeat(16);
@@ -67,40 +66,14 @@ describe("brief", () => {
 });
 
 describe("repoInstructions", () => {
-	let dir: string;
-	beforeEach(() => {
-		dir = mkdtempSync(path.join(tmpdir(), "hull-brief-"));
-	});
-	afterEach(() => rmSync(dir, { recursive: true, force: true }));
-
-	async function inputWith(write: (root: string) => void) {
-		const root = path.join(dir, "src");
-		mkdirSync(root);
-		const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null" };
-		const sh = (...args: string[]) => execFileSync("git", args, { cwd: root, env });
-		sh("init", "--quiet");
-		write(root);
-		sh("add", "--all");
-		sh(
-			"-c",
-			"user.name=t",
-			"-c",
-			"user.email=t@e",
-			"commit",
-			"--quiet",
-			"--allow-empty",
-			"-m",
-			"b",
-		);
-		return takeInput(gitRunner(), { source: root, ref: "HEAD", hostGit: path.join(dir, "h.git") });
-	}
+	const dir = tempDir("hull-brief-");
 
 	it("reads both files from the commit, through a link inside the repository", async () => {
-		const input = await inputWith((root) => {
+		const input = await inputWith(dir(), (root) => {
 			writeFileSync(path.join(root, "CLAUDE.md"), "claude");
 			symlinkSync("CLAUDE.md", path.join(root, "AGENTS.md"));
 		});
-		writeFileSync(path.join(dir, "src", "CLAUDE.md"), "changed in the working tree");
+		writeFileSync(path.join(dir(), "src", "CLAUDE.md"), "changed in the working tree");
 		expect(await repoInstructions(gitRunner(), input)).toEqual([
 			{ name: "CLAUDE.md", text: "claude" },
 			{ name: "AGENTS.md", text: "claude" },
@@ -108,7 +81,7 @@ describe("repoInstructions", () => {
 	});
 
 	it("skips a link that leaves the repository, and missing files", async () => {
-		const input = await inputWith((root) =>
+		const input = await inputWith(dir(), (root) =>
 			symlinkSync("../../etc/passwd", path.join(root, "CLAUDE.md")),
 		);
 		expect(await repoInstructions(gitRunner(), input)).toEqual([]);
@@ -150,20 +123,16 @@ describe("parseReport", () => {
 });
 
 describe("readReport", () => {
-	let out: string;
-	beforeEach(() => {
-		out = mkdtempSync(path.join(tmpdir(), "hull-out-"));
-	});
-	afterEach(() => rmSync(out, { recursive: true, force: true }));
-	const file = () => path.join(out, "report.json");
+	const out = tempDir("hull-out-");
+	const file = () => path.join(out(), "report.json");
 
 	it("reads a missing report as done", async () => {
-		expect(await readReport(out)).toEqual({ status: "done", summary: "", assumptions: [] });
+		expect(await readReport(out())).toEqual({ status: "done", summary: "", assumptions: [] });
 	});
 
 	it("reads the file", async () => {
 		writeFileSync(file(), '{"status":"blocked","summary":"no access"}');
-		expect(await readReport(out)).toEqual({
+		expect(await readReport(out())).toEqual({
 			status: "blocked",
 			summary: "no access",
 			assumptions: [],
@@ -171,33 +140,33 @@ describe("readReport", () => {
 	});
 
 	it("reads a link, a directory and a FIFO as blocked, following and waiting on none", async () => {
-		const elsewhere = path.join(out, "real.json");
+		const elsewhere = path.join(out(), "real.json");
 		writeFileSync(elsewhere, '{"status":"done","summary":"x"}');
 		symlinkSync(elsewhere, file());
-		expect(await readReport(out)).toMatchObject({ status: "blocked", problem: "not_a_file" });
+		expect(await readReport(out())).toMatchObject({ status: "blocked", problem: "not_a_file" });
 		rmSync(file());
 		mkdirSync(file());
-		expect(await readReport(out)).toMatchObject({ status: "blocked", problem: "not_a_file" });
+		expect(await readReport(out())).toMatchObject({ status: "blocked", problem: "not_a_file" });
 		rmSync(file(), { recursive: true });
 		execFileSync("mkfifo", [file()]);
-		expect(await readReport(out)).toMatchObject({ status: "blocked", problem: "not_a_file" });
+		expect(await readReport(out())).toMatchObject({ status: "blocked", problem: "not_a_file" });
 	});
 
 	it("reads a report or out directory the host may not read as blocked", async () => {
 		writeFileSync(file(), '{"status":"done","summary":"x"}');
 		chmodSync(file(), 0);
-		expect(await readReport(out)).toMatchObject({ status: "blocked", problem: "unreadable" });
+		expect(await readReport(out())).toMatchObject({ status: "blocked", problem: "unreadable" });
 		chmodSync(file(), 0o644);
-		chmodSync(out, 0);
+		chmodSync(out(), 0);
 		try {
-			expect(await readReport(out)).toMatchObject({ status: "blocked", problem: "unreadable" });
+			expect(await readReport(out())).toMatchObject({ status: "blocked", problem: "unreadable" });
 		} finally {
-			chmodSync(out, 0o700);
+			chmodSync(out(), 0o700);
 		}
 	});
 
 	it("reads an oversize file as blocked", async () => {
 		writeFileSync(file(), " ".repeat(9000));
-		expect(await readReport(out)).toMatchObject({ status: "blocked", problem: "too_large" });
+		expect(await readReport(out())).toMatchObject({ status: "blocked", problem: "too_large" });
 	});
 });

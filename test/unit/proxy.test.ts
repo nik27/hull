@@ -22,7 +22,7 @@ function price(model: string) {
 	return found;
 }
 
-/** The body shape the pinned Claude Code sends, cut down. */
+/** The pinned Claude Code's body shape, cut down. */
 const BODY = {
 	model: "claude-sonnet-5-5",
 	messages: [{ role: "user", content: [{ type: "text", text: "Say ok" }] }],
@@ -256,7 +256,6 @@ describe("the proxy", () => {
 		return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 	}
 
-	/** An upstream that answers with `reply`, and the requests it saw. */
 	async function upstream(reply: (res: http.ServerResponse, req: http.IncomingMessage) => void) {
 		const seen: Array<{ url: string; headers: http.IncomingHttpHeaders; body: string }> = [];
 		let inFlight = 0;
@@ -381,7 +380,7 @@ describe("the proxy", () => {
 		expect(lines).toEqual([expect.objectContaining({ cost: 0 })]);
 	});
 
-	/** Sends a request by hand, for what fetch will not send. Resolves with the status, or "reset". */
+	/** For requests fetch will not send. Resolves with the status, or "reset". */
 	function raw(
 		url: string,
 		headers: Record<string, string>,

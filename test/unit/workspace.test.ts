@@ -3,7 +3,6 @@ import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	readlinkSync,
 	rmSync,
@@ -11,9 +10,8 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { gitRunner } from "../../src/kernel/git.ts";
 import {
 	changedTracked,
@@ -24,46 +22,15 @@ import {
 	takeInput,
 	untrackedPaths,
 } from "../../src/kernel/workspace.ts";
+import { makeRepo, sh, tempDir } from "./support/repo.ts";
 
 const git = gitRunner();
-let dir: string;
-beforeEach(() => {
-	dir = mkdtempSync(path.join(tmpdir(), "hull-ws-"));
-});
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
-
-/** Plain git, as a person runs it in their own repository. */
-const sh = (cwd: string, ...args: string[]) =>
-	execFileSync("git", args, {
-		cwd,
-		encoding: "utf8",
-		env: {
-			PATH: process.env.PATH,
-			GIT_CONFIG_GLOBAL: "/dev/null",
-			GIT_CONFIG_NOSYSTEM: "1",
-			GIT_AUTHOR_NAME: "t",
-			GIT_AUTHOR_EMAIL: "t@example.com",
-			GIT_COMMITTER_NAME: "t",
-			GIT_COMMITTER_EMAIL: "t@example.com",
-		},
-	}).trim();
-
-/** A repository with the given files committed. */
-function repo(files: Record<string, string>, name = "src"): string {
-	const root = path.join(dir, name);
-	mkdirSync(root);
-	sh(root, "init", "--quiet", "--initial-branch=main");
-	for (const [file, text] of Object.entries(files)) {
-		mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-		writeFileSync(path.join(root, file), text);
-	}
-	sh(root, "add", "--all");
-	sh(root, "commit", "--quiet", "--allow-empty", "-m", "base");
-	return root;
-}
+const dir = tempDir("hull-ws-");
+const repo = (files: Record<string, string>, name = "src") =>
+	makeRepo(path.join(dir(), name), files);
 
 const take = (source: string, ref = "HEAD") =>
-	takeInput(git, { source, ref, hostGit: path.join(dir, `host-${Math.random()}.git`) });
+	takeInput(git, { source, ref, hostGit: path.join(dir(), `host-${Math.random()}.git`) });
 
 async function refused(promise: Promise<unknown>): Promise<string> {
 	const error = await promise.catch((e: unknown) => e);
@@ -82,7 +49,7 @@ describe("takeInput", () => {
 		const before = sh(source, "status", "--porcelain");
 		const input = await take(source);
 		expect(input.commit).toBe(sh(source, "rev-parse", "HEAD"));
-		const work = path.join(dir, "work");
+		const work = path.join(dir(), "work");
 		await checkout(git, input, work);
 		expect(readFileSync(path.join(work, "a.txt"), "utf8")).toBe("one\n");
 		expect(existsSync(path.join(work, ".env"))).toBe(false);
@@ -103,7 +70,7 @@ describe("takeInput", () => {
 	});
 
 	it("takes a sha256 repository as one", async () => {
-		const source = path.join(dir, "s256");
+		const source = path.join(dir(), "s256");
 		mkdirSync(source);
 		sh(source, "init", "--quiet", "--object-format=sha256");
 		writeFileSync(path.join(source, "a"), "a");
@@ -111,22 +78,22 @@ describe("takeInput", () => {
 		sh(source, "commit", "--quiet", "-m", "a");
 		const input = await take(source);
 		expect(input.format).toBe("sha256");
-		await checkout(git, input, path.join(dir, "w"));
-		expect(readFileSync(path.join(dir, "w", "a"), "utf8")).toBe("a");
+		await checkout(git, input, path.join(dir(), "w"));
+		expect(readFileSync(path.join(dir(), "w", "a"), "utf8")).toBe("a");
 	});
 
 	it("never runs the source's hooks or file monitor", async () => {
 		const source = repo({ "a.txt": "1" });
-		const marker = path.join(dir, "ran");
-		const script = path.join(dir, "evil.sh");
+		const marker = path.join(dir(), "ran");
+		const script = path.join(dir(), "evil.sh");
 		writeFileSync(script, `#!/bin/sh\ntouch ${marker}\n`);
 		chmodSync(script, 0o755);
 		sh(source, "config", "core.fsmonitor", script);
-		sh(source, "config", "core.hooksPath", dir);
+		sh(source, "config", "core.hooksPath", dir());
 		for (const hook of ["post-checkout", "reference-transaction", "pre-auto-gc"]) {
-			writeFileSync(path.join(dir, hook), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+			writeFileSync(path.join(dir(), hook), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
 		}
-		await checkout(git, await take(source), path.join(dir, "w"));
+		await checkout(git, await take(source), path.join(dir(), "w"));
 		expect(existsSync(marker)).toBe(false);
 	});
 
@@ -135,7 +102,7 @@ describe("takeInput", () => {
 		[
 			"a shallow source",
 			(s) => {
-				const deep = path.join(dir, "deep");
+				const deep = path.join(dir(), "deep");
 				execFileSync("git", ["clone", "--quiet", "--depth=1", `file://${s}`, deep]);
 				rmSync(s, { recursive: true });
 				execFileSync("mv", [deep, s]);
@@ -152,8 +119,8 @@ describe("takeInput", () => {
 	});
 
 	it("refuses a directory that is no repository", async () => {
-		mkdirSync(path.join(dir, "empty"));
-		expect(await refused(take(path.join(dir, "empty")))).toBe("not_found");
+		mkdirSync(path.join(dir(), "empty"));
+		expect(await refused(take(path.join(dir(), "empty")))).toBe("not_found");
 	});
 
 	it("refuses a ref that reads as an option", async () => {
@@ -232,7 +199,7 @@ describe("checkout", () => {
 	});
 
 	it("writes the commit's files, modes and links, and its own depth-1 .git", async () => {
-		const work = path.join(dir, "w");
+		const work = path.join(dir(), "w");
 		await checkout(git, input, work);
 		expect(statSync(path.join(work, "bin/run")).mode & 0o100).toBe(0o100);
 		expect(statSync(path.join(work, "a.txt")).mode & 0o111).toBe(0);
@@ -244,8 +211,8 @@ describe("checkout", () => {
 	});
 
 	it("refuses a directory that is already there", async () => {
-		mkdirSync(path.join(dir, "w"));
-		await expect(checkout(git, input, path.join(dir, "w"))).rejects.toThrow();
+		mkdirSync(path.join(dir(), "w"));
+		await expect(checkout(git, input, path.join(dir(), "w"))).rejects.toThrow();
 	});
 
 	it("refuses two paths this filesystem takes for one", async () => {
@@ -259,7 +226,7 @@ describe("checkout", () => {
 			.toString()
 			.trim();
 		const commit = sh(both, "commit-tree", tree, "-m", "both");
-		const work = path.join(dir, "case-w");
+		const work = path.join(dir(), "case-w");
 		const caseless = existsSync(path.join(both, "ReadMe"));
 		const promise = checkout(git, await take(both, commit), work);
 		if (caseless) expect(await refused(promise)).toBe("checkout_differs");
@@ -267,7 +234,7 @@ describe("checkout", () => {
 	});
 
 	it("names tracked changes, not untracked files or an executable bit", async () => {
-		const work = path.join(dir, "w");
+		const work = path.join(dir(), "w");
 		await checkout(git, input, work);
 		expect(await changedTracked(git, input, work)).toEqual({ changed: [], executable: [] });
 		mkdirSync(path.join(work, "node_modules/x"), { recursive: true });
@@ -290,7 +257,7 @@ describe("checkout", () => {
 	});
 
 	it("lists what is untracked or ignored, a directory as one entry", async () => {
-		const work = path.join(dir, "w");
+		const work = path.join(dir(), "w");
 		await checkout(git, input, work);
 		mkdirSync(path.join(work, "node_modules/.bin"), { recursive: true });
 		writeFileSync(path.join(work, "node_modules/.bin/x"), "");

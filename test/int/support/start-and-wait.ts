@@ -1,4 +1,4 @@
-// A host process of its own, for a test to kill: starts the container in argv[2] and stays.
+// A separate host process for a test to kill: starts the container in argv[2] and stays.
 import { dockerEnv } from "../../../src/kernel/docker/cli.ts";
 import { docker } from "../../../src/kernel/docker/docker.ts";
 import type { ContainerSpec } from "../../../src/kernel/docker/spec.ts";

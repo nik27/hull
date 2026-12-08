@@ -1,16 +1,16 @@
-/** A run's id: what its containers and networks are labelled with. */
+/** Labels the run's containers and networks. */
 export type RunId = string;
 export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 export type ContainerRole = "setup" | "agent" | "check" | "peer";
 
-/** `sealed` has no way out and no host on it. `egress` reaches the internet but not its peers. */
+/** `sealed`: no way out, no host. `egress`: internet but not its peers. */
 export type NetworkKind = "sealed" | "egress";
 
 export interface Network {
 	readonly name: string;
 	readonly kind: NetworkKind;
-	/** In CIDR notation. */
+	/** CIDR. */
 	readonly subnet: string;
 }
 
@@ -22,7 +22,7 @@ export interface Mount {
 
 export interface Attachment {
 	readonly network: string;
-	/** A fixed address. Any free one when left out. */
+	/** Any free one when left out. */
 	readonly ip?: string;
 }
 
@@ -30,7 +30,7 @@ export interface Limits {
 	readonly memoryMb: number;
 	readonly cpus: number;
 	readonly pids: number;
-	/** The container ends after this long, whether or not its host still watches. */
+	/** Enforced even if the host stops watching. */
 	readonly wallSeconds: number;
 }
 
@@ -44,7 +44,7 @@ export interface ContainerSpec {
 	readonly env: Readonly<Record<string, string>>;
 	readonly mounts: readonly Mount[];
 	readonly workdir?: string;
-	/** A private in-memory home directory that the user can write. */
+	/** Private, in memory, writable by the user. */
 	readonly home?: { readonly path: string; readonly sizeMb: number };
 	/** None leaves the container with loopback only. */
 	readonly networks: readonly Attachment[];
@@ -62,10 +62,7 @@ export class ContainerSpecError extends Error {
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
 const CONTROL = /[\x00-\x1f\x7f]/;
 
-/**
- * Returns the spec, or throws for the first rule it breaks. What it checks is what could turn a
- * value into another option: a line in the env file, a field of a mount, or root.
- */
+/** Refuses what could turn a value into another option: an env-file line, a mount field, root. */
 export function checkSpec(spec: ContainerSpec): ContainerSpec {
 	if (!RUN_ID.test(spec.run)) throw new ContainerSpecError("run", "must be a run id");
 	for (const field of ["uid", "gid"] as const) {

@@ -6,16 +6,14 @@ import { agentImage, buildImage, proxyImage } from "../../src/kernel/image.ts";
 
 declare module "vitest" {
 	export interface ProvidedContext {
-		/** The default agent image, by id. */
 		agentImageId: string;
-		/** The model proxy's image, by id. */
 		proxyImageId: string;
-		/** The agent image with a stand-in for Claude Code. */
+		/** With a stand-in for Claude Code. */
 		fakeAgentImageId: string;
 	}
 }
 
-/** Once per run. Without a Docker daemon this throws and the run fails: never skipped. */
+/** Without a Docker daemon this throws and the run fails: never skipped. */
 export default async function setup(project: TestProject): Promise<void> {
 	const d = docker({ env: dockerEnv(process.env) });
 	await d.sweep();
@@ -23,7 +21,7 @@ export default async function setup(project: TestProject): Promise<void> {
 	const agent = await agentImage(builder);
 	project.provide("agentImageId", agent);
 	const fake = path.join(import.meta.dirname, "support/fake-claude");
-	// BuildKit takes no image id after FROM, so the layer below has a tag of its own.
+	// BuildKit takes no image id after FROM, so the base layer gets a tag.
 	const tag = `hull-test-agent:${agent.replace("sha256:", "").slice(0, 12)}`;
 	await must(await d.runner(), ["tag", agent, tag]);
 	project.provide("fakeAgentImageId", await buildImage(builder, tag, fake));

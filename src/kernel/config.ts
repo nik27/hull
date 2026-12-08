@@ -1,14 +1,14 @@
 import type { Git } from "./git.ts";
 import { assertPinned, DEFAULT_BASE } from "./image.ts";
-import { type Input, listTree, readBlob } from "./workspace.ts";
+import { type Input, isRegular, readBlob, treeEntry } from "./workspace.ts";
 
-/** A repository's own settings for hull, from `.hull.json` in its base commit. */
+/** `.hull.json` in the base commit. */
 export interface RepoConfig {
-	/** The base of the agent image, pinned by digest. */
+	/** Agent image base, pinned by digest. */
 	readonly image: string;
 	readonly setup: readonly string[];
 	readonly verify: readonly string[];
-	/** Globs added to the built-in refused paths. */
+	/** Added to the built-in refused paths. */
 	readonly refused: readonly string[];
 }
 
@@ -19,7 +19,7 @@ const MAX_COMMAND = 4 * 1024;
 const MAX_GLOBS = 100;
 const KEYS = new Set(["image", "setup", "verify", "refused"]);
 
-/** Names the rule `.hull.json` breaks. Holds no value of the file. */
+/** Names the broken rule, never a value from the file. */
 export class ConfigError extends Error {
 	constructor(message: string) {
 		super(`${CONFIG_PATH}: ${message}`);
@@ -42,7 +42,6 @@ function strings(value: unknown, field: string, max: number, min = 0): string[] 
 	});
 }
 
-/** Checks the bytes of a `.hull.json`. */
 export function parseConfig(bytes: Uint8Array): RepoConfig {
 	if (bytes.length > MAX_BYTES) throw new ConfigError(`must be at most ${MAX_BYTES} bytes`);
 	let value: unknown;
@@ -76,14 +75,13 @@ export function parseConfig(bytes: Uint8Array): RepoConfig {
 	};
 }
 
-/** Reads `.hull.json` from the input commit's tree, never from a working tree. */
+/** From the input commit, never a working tree. */
 export async function readConfig(git: Git, input: Input): Promise<RepoConfig> {
-	const entries = await listTree(git, input.hostGit, input.commit, [CONFIG_PATH]);
-	const entry = entries.find((one) => one.path === CONFIG_PATH);
+	const entry = await treeEntry(git, input.hostGit, input.commit, CONFIG_PATH);
 	if (entry === undefined) {
 		throw new ConfigError("is missing; a repository needs one with verify commands");
 	}
-	if (entry.mode !== "100644" && entry.mode !== "100755") {
+	if (!isRegular(entry.mode)) {
 		throw new ConfigError("must be a regular file, not a link");
 	}
 	const bytes = await readBlob(git, input.hostGit, entry.id, MAX_BYTES);

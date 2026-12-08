@@ -1,12 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { docker } from "../../src/kernel/docker/docker.ts";
 import type { ContainerSpec } from "../../src/kernel/docker/spec.ts";
-import { agentSpec, ENV, host, newRun, out, USER } from "./support/containers.ts";
+import { tempDir } from "../unit/support/repo.ts";
+import { agentSpec, collect, ENV, finish, host, newRun, out, USER } from "./support/containers.ts";
 
+const dir = tempDir("hull-config-");
 let run = newRun();
 afterEach(async () => {
 	await host.removeRun(run);
@@ -15,19 +16,6 @@ afterEach(async () => {
 
 const spec = (part: Partial<ContainerSpec> = {}) => agentSpec(run, part);
 const limits = (wallSeconds: number) => ({ ...spec().limits, wallSeconds });
-
-/** Runs a container to its end. */
-async function finish(container: ContainerSpec) {
-	const started = await host.start(container);
-	let stdout = "";
-	started.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-		stdout += chunk;
-	});
-	started.stdin.end();
-	// Awaited first: `{ stdout, ...(await exit) }` would take stdout before any of it came.
-	const exit = await started.exit;
-	return { stdout, ...exit };
-}
 
 const exists = (name: string) =>
 	out(["ps", "--all", "--quiet", "--filter", `name=^${name}$`]) !== "";
@@ -100,10 +88,7 @@ describe("a container", () => {
 		const container = await host.start(
 			spec({ command: ["sh", "-c", "printenv CANARY; sleep 2"], env: { CANARY: value } }),
 		);
-		let stdout = "";
-		container.stdout.on("data", (chunk) => {
-			stdout += chunk;
-		});
+		const stdout = collect(container.stdout);
 		const listing = execFileSync("ps", ["axeww", "-o", "pid,command"], {
 			encoding: "utf8",
 			maxBuffer: 64 * 2 ** 20,
@@ -112,27 +97,18 @@ describe("a container", () => {
 		expect(client.length).toBeGreaterThan(0);
 		expect(client.join("\n")).not.toContain(value);
 		await container.exit;
-		expect(stdout).toBe(`${value}\n`);
+		expect(stdout()).toBe(`${value}\n`);
 	});
 
 	it("gets no proxy of the docker CLI's config", async () => {
-		const dir = mkdtempSync(path.join(tmpdir(), "hull-config-"));
-		try {
-			const proxy = "http://user:canary-71@corp.test:3128";
-			const proxies = { default: { httpProxy: proxy, httpsProxy: proxy } };
-			writeFileSync(path.join(dir, "config.json"), JSON.stringify({ proxies }));
-			const format = "{{.Endpoints.docker.Host}}";
-			const env = { ...ENV, DOCKER_HOST: out(["context", "inspect", "--format", format]) };
-			const proxied = docker({ env: { ...env, DOCKER_CONFIG: dir } });
-			const container = await proxied.start(spec({ command: ["env"] }));
-			let stdout = "";
-			container.stdout.on("data", (chunk) => {
-				stdout += chunk;
-			});
-			expect((await container.exit).code).toBe(0);
-			expect(stdout).not.toContain("canary-71");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const proxy = "http://user:canary-71@corp.test:3128";
+		const proxies = { default: { httpProxy: proxy, httpsProxy: proxy } };
+		writeFileSync(path.join(dir(), "config.json"), JSON.stringify({ proxies }));
+		const format = "{{.Endpoints.docker.Host}}";
+		const env = { ...ENV, DOCKER_HOST: out(["context", "inspect", "--format", format]) };
+		const proxied = docker({ env: { ...env, DOCKER_CONFIG: dir() } });
+		const { code, stdout } = await finish(spec({ command: ["env"] }), proxied);
+		expect(code).toBe(0);
+		expect(stdout).not.toContain("canary-71");
 	});
 });

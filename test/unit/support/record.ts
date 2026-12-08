@@ -1,6 +1,6 @@
 import type { RunRecord } from "../../../src/kernel/store.ts";
 
-/** A run's record, running, with `part` over it. */
+/** A running record, with `part` over it. */
 export const record = (part: Partial<RunRecord> = {}): RunRecord => ({
 	id: "20261208-101500-ab12",
 	state: "running",

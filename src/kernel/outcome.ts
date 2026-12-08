@@ -1,11 +1,9 @@
 import type { Report } from "./report.ts";
 import type { Failure, NeedsYou, Outcome } from "./store.ts";
 
-/** What a run found, step by step. A fact not set was not checked. */
+/** An unset fact was not checked. */
 export interface Facts {
-	/** A step before the agent failed, or the run wall passed. */
-	readonly failed?: { readonly reason: Failure; readonly detail?: string };
-	/** The proxy refused a request at the cap, or the meter reached it. */
+	/** Refused at the cap, or the meter reached it. */
 	readonly spendCapped?: boolean;
 	readonly agent?: "ok" | "failed" | "timeout";
 	/** The first refused path. */
@@ -31,11 +29,10 @@ const needsYou = (reason: NeedsYou, detail?: string): Decision => ({
 });
 
 /**
- * The outcome, worst first. An agent that ends in an error once the cap refused it was stopped by
- * the cap, so that is `spend_cap`, not a failure. The report can only make it worse.
+ * Worst first. An agent erroring after the cap refused it is `spend_cap`, not a failure. The report
+ * can only make the outcome worse.
  */
 export function decide(facts: Facts): Decision {
-	if (facts.failed) return { outcome: "failed", ...facts.failed };
 	if (facts.spendCapped) return needsYou("spend_cap");
 	if (facts.agent === "failed") return { outcome: "failed", reason: "agent_failed" };
 	if (facts.agent === "timeout") return { outcome: "failed", reason: "agent_timeout" };
@@ -47,13 +44,12 @@ export function decide(facts: Facts): Decision {
 	return { outcome: "delivered" };
 }
 
-/** Whether verify could still change the outcome. When it cannot, it does not run. */
+/** Verify runs only when it could still change the outcome. */
 export function verifyCounts(facts: Facts): boolean {
 	const { reason } = decide({ ...facts, verifyFailed: false });
 	return reason === undefined || reason === "report_blocked";
 }
 
-/** What `hull run` exits with. */
 export function exitCode(outcome: Outcome | undefined): number {
 	if (outcome === "delivered") return 0;
 	if (outcome === "needs_you") return 2;

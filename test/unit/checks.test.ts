@@ -1,17 +1,15 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { MAX_TAIL, setup, verify } from "../../src/kernel/checks.ts";
 import type { Container, Docker } from "../../src/kernel/docker/docker.ts";
 import type { ContainerSpec } from "../../src/kernel/docker/spec.ts";
 import { gitRunner } from "../../src/kernel/git.ts";
-import { removeTree } from "../../src/kernel/snapshot.ts";
-import { type Input, takeInput } from "../../src/kernel/workspace.ts";
+import type { Input } from "../../src/kernel/workspace.ts";
+import { makeRepo, takeHead, tempDir } from "./support/repo.ts";
 
-/** A Docker that runs nothing: each command's exit code and output come from `outcome`. */
+/** Runs nothing: `outcome` gives each command's exit code and output. */
 function fakeDocker(outcome: (command: string) => { code: number; out?: string; err?: string }) {
 	const specs: ContainerSpec[] = [];
 	const networks: string[] = [];
@@ -45,21 +43,11 @@ function fakeDocker(outcome: (command: string) => { code: number; out?: string; 
 	return { docker, specs, networks };
 }
 
-let dir: string;
+const dir = tempDir("hull-checks-");
 let input: Input;
 beforeEach(async () => {
-	dir = mkdtempSync(path.join(tmpdir(), "hull-checks-"));
-	const source = path.join(dir, "src");
-	mkdirSync(source);
-	writeFileSync(path.join(source, "a.txt"), "a");
-	const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null" };
-	const sh = (...args: string[]) => execFileSync("git", args, { cwd: source, env });
-	sh("init", "--quiet");
-	sh("add", "a.txt");
-	sh("-c", "user.name=t", "-c", "user.email=t@e", "commit", "--quiet", "-m", "a");
-	input = await takeInput(gitRunner(), { source, ref: "HEAD", hostGit: path.join(dir, "h.git") });
+	input = await takeHead(dir(), makeRepo(path.join(dir(), "src"), { "a.txt": "a" }));
 });
-afterEach(() => removeTree(dir));
 
 const options = (docker: Docker, commands: string[]) => ({
 	docker,
@@ -69,7 +57,7 @@ const options = (docker: Docker, commands: string[]) => ({
 	input,
 	user: { uid: 1000, gid: 1000 },
 	commands,
-	root: dir,
+	root: dir(),
 });
 
 describe("setup", () => {
@@ -139,7 +127,7 @@ describe("verify", () => {
 			expect(spec.env).toEqual({ HOME: "/home/agent" });
 		}
 		const work = checks[0]?.mounts[0]?.host ?? "";
-		expect(work.startsWith(path.join(dir, "verify-"))).toBe(true);
+		expect(work.startsWith(path.join(dir(), "verify-"))).toBe(true);
 		expect(existsSync(work)).toBe(false);
 	});
 });

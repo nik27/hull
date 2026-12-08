@@ -8,10 +8,9 @@ export interface Check {
 	readonly detail: string;
 }
 
-/** What each check reads; a throw fails it. */
+/** A throw fails the check. */
 export type Probes = Record<"docker" | "buildx" | "git" | "node", () => string>;
 
-/** `major.minor` is at least `need`. */
 function atLeast(version: string, [major, minor]: readonly [number, number]): boolean {
 	const [found = 0, foundMinor = 0] = version.split(".").map(Number);
 	return found > major || (found === major && foundMinor >= minor);
@@ -45,7 +44,7 @@ export function doctor(probes: Probes): Check[] {
 	});
 }
 
-/** The probes of this machine. The docker CLI gets only the variables it reads. */
+/** The docker CLI gets only the variables it reads. */
 export function hostProbes(env: NodeJS.ProcessEnv = process.env): Probes {
 	const run = (file: string, args: string[], vars: NodeJS.ProcessEnv) =>
 		execFileSync(file, args, { encoding: "utf8", env: vars, stdio: ["ignore", "pipe", "pipe"] });

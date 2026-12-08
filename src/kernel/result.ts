@@ -4,44 +4,43 @@ import path from "node:path";
 import { type Git, type GitCall, must, mustBytes, records } from "./git.ts";
 import type { Snapshot } from "./snapshot.ts";
 import { cleanText } from "./text.ts";
-import { type Input, InputRefusal, listTree, pathOf, treeOf, withIndex } from "./workspace.ts";
+import {
+	type Input,
+	InputRefusal,
+	listTree,
+	pathOf,
+	Refusal,
+	type TreeEntry,
+	treeOf,
+	withIndex,
+} from "./workspace.ts";
 
-/** Why hull will not make a commit of what an agent left. The detail is an untrusted path. */
+/** The detail is an untrusted path. */
 export type ResultReason =
-	/** A `.git` below the top: git would keep its id and none of its files. */
+	/** Git would keep a nested repo's id and none of its files. */
 	| "nested_repo"
 	| "special_file"
 	| "unreadable"
 	| "too_large"
-	/** Two paths that this filesystem takes for one. */
 	| "case_collision"
 	| "unsafe_path"
-	/** Git itself would not stage it. The detail is what git said. */
+	/** The detail is what git said. */
 	| "not_staged";
 
-export class ResultRefusal extends Error {
-	readonly reason: ResultReason;
-	readonly detail: string | undefined;
-
-	constructor(reason: ResultReason, detail?: string) {
-		super(detail === undefined ? reason : `${reason}: ${JSON.stringify(detail)}`);
-		this.name = "ResultRefusal";
-		this.reason = reason;
-		this.detail = detail;
-	}
+export class ResultRefusal extends Refusal<ResultReason> {
+	override name = "ResultRefusal";
 }
 
 export interface ScanLimits {
-	/** Files, links and directories, ignored ones included, snapshot paths not. */
+	/** Ignored entries count; snapshot paths do not. */
 	readonly entries: number;
-	/** Of the files and links. */
+	/** Of files and links. */
 	readonly bytes: number;
 	readonly depth: number;
 }
 
 export const SCAN_LIMITS: ScanLimits = { entries: 200_000, bytes: 512 * 1024 * 1024, depth: 64 };
 
-/** What the commit is made by. */
 export const RESULT_AUTHOR = { name: "hull", email: "hull@localhost" } as const;
 
 function refusedBy(error: unknown, at: string): unknown {
@@ -53,9 +52,8 @@ function refusedBy(error: unknown, at: string): unknown {
 }
 
 /**
- * Looks at everything an agent left, before git does, and reads none of it and follows no link. Git
- * would wait on a FIFO, leave out what it may not read, and take a repository for one entry.
- * Returns the size of each file and link.
+ * Runs before git, reading no content and following no link: git would block on a FIFO, skip what
+ * it can't read, and take a nested repo for one entry. Returns file and link sizes.
  */
 export async function scan(
 	work: string,
@@ -110,7 +108,7 @@ export async function scan(
 	return sizes;
 }
 
-/** The first of two paths that a filesystem without case takes for one. Directories count. */
+/** First path that a case-folding filesystem takes for an earlier one. Directories count. */
 export function caseCollision(paths: Iterable<string>): string | undefined {
 	const seen = new Map<string, string>();
 	for (const file of paths) {
@@ -125,7 +123,7 @@ export function caseCollision(paths: Iterable<string>): string | undefined {
 	return undefined;
 }
 
-/** Runs a command that changes the index. Git says some of what it leaves out, and exits 0. */
+/** Git exits 0 even when it leaves files out, and only says so on stderr. */
 async function stage(git: Git, args: readonly string[], call: GitCall): Promise<void> {
 	const { code, stderr } = await git(args, call);
 	if (code !== 0 || stderr !== "") {
@@ -133,20 +131,14 @@ async function stage(git: Git, args: readonly string[], call: GitCall): Promise<
 	}
 }
 
-interface Staged {
-	readonly mode: string;
-	readonly id: string;
-	readonly path: string;
-}
-
-/** Stages the files as the agent left them, leaving out the snapshot, and returns the index. */
+/** Stages the work tree without the snapshot; returns the index. */
 async function stageWork(
 	git: Git,
 	input: Input,
 	snapshot: Snapshot,
 	call: GitCall,
 	limits: ScanLimits,
-): Promise<Staged[]> {
+): Promise<TreeEntry[]> {
 	const work = call.workTree ?? "";
 	const sizes = await scan(work, new Set(snapshot.paths), limits);
 	const tracked = (await listTree(git, input.hostGit, input.commit)).map((entry) => entry.path);
@@ -157,8 +149,8 @@ async function stageWork(
 		...call,
 		stdin: gone.join(""),
 	});
-	// Ignored, so git does not hash what setup installed. A `.gitignore` of the agent's can undo
-	// that, so whatever came in under them is taken out again below.
+	// Excluded so git does not hash what setup installed. An agent `.gitignore` can undo that, so
+	// snapshot paths are removed again below.
 	mkdirSync(path.join(input.hostGit, "info"), { recursive: true });
 	const patterns = snapshot.paths.map((file) => `/${file.replace(/[\\*?[\]!# ]/g, "\\$&")}\n`);
 	writeFileSync(path.join(input.hostGit, "info", "exclude"), patterns.join(""));
@@ -182,9 +174,8 @@ export type Result =
 	| { readonly kind: "made"; readonly commit: string };
 
 /**
- * One commit, on the base, of what the agent left in `work`. Made by the host through its own
- * index: the agent's `.git` is never opened, so what it committed, staged or configured there
- * changes nothing. No container may still have `work` mounted.
+ * Uses the host's own index: the agent's `.git` is never opened, so nothing it committed, staged or
+ * configured there counts. No container may still have `work` mounted.
  */
 export async function makeResult(
 	git: Git,
@@ -192,7 +183,7 @@ export async function makeResult(
 		readonly input: Input;
 		readonly snapshot: Snapshot;
 		readonly work: string;
-		/** The first line of the commit message. Cleaned and cut here. */
+		/** Cleaned and cut here. */
 		readonly title: string;
 		readonly at: Date;
 		readonly limits?: ScanLimits;
@@ -227,7 +218,6 @@ export async function makeResult(
 	});
 }
 
-/** The paths a commit changes against its parent: added, changed, deleted or of another type. */
 export async function changedPaths(git: Git, input: Input, commit: string): Promise<string[]> {
 	const args = ["diff-tree", "-r", "-z", "--name-only", "--no-renames", input.commit, commit];
 	const listing = await mustBytes(git, args, { gitDir: input.hostGit });

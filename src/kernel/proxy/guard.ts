@@ -24,7 +24,7 @@ export type Target =
 const MODEL_PATHS = ["/v1/messages", "/v1/messages/count_tokens"] as const;
 export type ModelPath = (typeof MODEL_PATHS)[number];
 
-/** What the request may do, from its method and target alone. */
+/** From method and target alone. */
 export function checkTarget(method: string | undefined, url: string | undefined): Target | Refusal {
 	const match = /^(\/[^?#]*)(?:\?(.*))?$/.exec(url ?? "");
 	// An absolute or scheme-relative target names another host.
@@ -37,7 +37,7 @@ export function checkTarget(method: string | undefined, url: string | undefined)
 	return { kind: "model", path: known, beta: query !== undefined };
 }
 
-/** True when the request carries `token`, as a bearer or an API key, and no other. */
+/** `token` as bearer or API key, and no other credential. */
 export function hasToken(headers: IncomingHttpHeaders, token: string): boolean {
 	const bearer = /^Bearer +(\S+) *$/i.exec(headers.authorization ?? "")?.[1];
 	const key = headers["x-api-key"];
@@ -50,10 +50,7 @@ export function hasToken(headers: IncomingHttpHeaders, token: string): boolean {
 	return given.length > 0 && given.every(same);
 }
 
-/**
- * The betas the pinned Claude Code sends. Others could add tools that run at the provider, or bill
- * in ways the meter does not know.
- */
+/** The pinned Claude Code's betas. Others could add provider-side tools or unmetered billing. */
 export const BETAS: ReadonlySet<string> = new Set([
 	"claude-code-20250219",
 	"interleaved-thinking-2025-05-14",
@@ -73,7 +70,7 @@ export function betasAllowed(headers: IncomingHttpHeaders): boolean {
 
 const FORWARDED = new Set(["content-type", "accept", "user-agent"]);
 
-/** The request headers that go upstream: never a credential or a cookie. */
+/** Never a credential or a cookie. */
 export function forwardedHeaders(headers: IncomingHttpHeaders): Record<string, string> {
 	const out: Record<string, string> = {};
 	for (const [name, value] of Object.entries(headers)) {
@@ -96,7 +93,6 @@ const HOP_BY_HOP = new Set([
 	"set-cookie",
 ]);
 
-/** The response headers that go back to the run. */
 export function relayedHeaders(headers: IncomingHttpHeaders): Record<string, string | string[]> {
 	const named = [headers.connection ?? []].flat().flatMap((v) => v.split(","));
 	const dropped = new Set(named.map((n) => n.trim().toLowerCase()));
@@ -107,7 +103,7 @@ export function relayedHeaders(headers: IncomingHttpHeaders): Record<string, str
 	return out;
 }
 
-/** Top-level fields the pinned Claude Code sends, and a few as harmless. Any other could reach past the model. */
+/** The pinned Claude Code's fields, plus a few harmless ones. Others could reach past the model. */
 const FIELDS = new Set([
 	"model",
 	"messages",
@@ -125,15 +121,15 @@ const FIELDS = new Set([
 	"speed",
 ]);
 
-/** Tools that run in the client. Every other typed tool runs at the provider and can reach out. */
+/** Client-side tools. Every other typed tool runs at the provider and can reach out. */
 const CLIENT_TOOL = /^(bash|text_editor|memory)_\d{8}$|^tool_search_tool_(regex|bm25)(_\d{8})?$/;
-/** Sources whose content is in the request itself. */
+/** Sources whose content is inline. */
 const INLINE = new Set(["base64", "text", "content"]);
 /** Blocks whose `input` is the model's own data. */
 const CALLS = new Set(["tool_use", "server_tool_use", "mcp_tool_use"]);
 
-type Json = Record<string, unknown>;
-const isObject = (v: unknown): v is Json =>
+export type Json = Record<string, unknown>;
+export const isObject = (v: unknown): v is Json =>
 	typeof v === "object" && v !== null && !Array.isArray(v);
 const isSet = (v: unknown) => v !== undefined && v !== null;
 
@@ -146,7 +142,7 @@ function checkTool(tool: unknown): void {
 	throw new Refused("only tools that run in the client are allowed here");
 }
 
-/** Every block under `value`, but the inputs of tool calls. */
+/** Skips tool-call inputs. */
 function checkBlocks(value: unknown): void {
 	if (Array.isArray(value)) {
 		for (const item of value) checkBlocks(item);
@@ -167,14 +163,14 @@ function checkBlocks(value: unknown): void {
 }
 
 export interface Checked {
-	/** What goes upstream: the parsed body, written again, so the API reads what was checked. */
+	/** Re-serialized, so the API reads exactly what was checked. */
 	readonly body: Buffer;
 	readonly model: string;
 	readonly price: ModelPrice;
 	readonly maxTokens: number;
 }
 
-/** Decides from the body alone whether a request may be sent. */
+/** From the body alone. */
 export function checkBody(path: ModelPath, raw: Buffer): Checked | Refusal {
 	try {
 		let request: unknown;

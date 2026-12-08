@@ -18,18 +18,18 @@ import { secretScanner } from "./scan.ts";
 /** The API's own limit on a request body. */
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
 
-/** One line per metered request, on the proxy's stdout. Costs in micro-dollars. */
+/** Stdout line per metered request. Costs in micro-dollars. */
 export interface UsageLine {
 	readonly type: "usage";
 	readonly model: string;
 	readonly usage: Usage | null;
 	readonly cost: number;
-	/** An upper bound, as the response did not say all it cost. */
+	/** An upper bound: the response did not report its full cost. */
 	readonly estimated: boolean;
 	readonly spent: number;
 }
 
-/** One line per response from upstream, metered or not. */
+/** Per upstream response, metered or not. */
 export interface ResponseLine {
 	readonly type: "response";
 	readonly path: string;
@@ -39,26 +39,25 @@ export interface ResponseLine {
 export type ProxyLine = UsageLine | ResponseLine;
 
 export interface ProxyOptions {
-	/** The API key, sent upstream only. */
+	/** Sent upstream only. */
 	readonly key: string;
-	/** What the run sends instead of the key. */
+	/** What the run sends in place of the key. */
 	readonly token: string;
-	/** In micro-dollars. No request starts once this much is spent. */
+	/** Micro-dollars. No request starts once this much is spent. */
 	readonly cap: number;
-	/** An origin. The path never comes from the request. */
+	/** Origin only: the path never comes from the request. */
 	readonly upstream: URL;
 	readonly emit: (line: ProxyLine) => void;
 	readonly timeouts?: Partial<typeof TIMEOUTS>;
 }
 
 const TIMEOUTS = {
-	/** To receive a request body. */
 	bodyMs: 120_000,
-	/** Until upstream is connected, TLS included. */
+	/** TLS included. */
 	connectMs: 30_000,
-	/** Until the response headers: just under the client's own 10 minutes. */
+	/** Just under the client's own 10 minutes. */
 	headersMs: 570_000,
-	/** Between two pieces of a response, either way. The API pings more often. */
+	/** Either direction. The API pings more often. */
 	idleMs: 330_000,
 };
 
@@ -111,7 +110,7 @@ function readBody(req: IncomingMessage, timeoutMs: number): Promise<Buffer | Ref
 	});
 }
 
-/** A response, or why there is none, and whether the request may have reached upstream. */
+/** `sent`: whether the request may have reached upstream. */
 type Sent = { response: IncomingMessage } | { error: true; sent: boolean };
 
 function send(
@@ -168,8 +167,8 @@ function send(
 }
 
 /**
- * A run's model proxy. It serves one request at a time, so a run spends at most one request past
- * its cap, and meters each response to its end, whether or not the run still reads it.
+ * One request at a time, so a run overshoots its cap by at most one request. Each response is
+ * metered to its end, whether or not the run still reads it.
  */
 export function createProxy(options: ProxyOptions): http.Server {
 	const timeouts = { ...TIMEOUTS, ...options.timeouts };

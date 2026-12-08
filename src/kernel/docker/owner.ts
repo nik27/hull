@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
-/** When the process started, as `ps` tells it, or `undefined` when it is gone. */
+/** Start time per `ps`, or `undefined` when gone. */
 export type StartOf = (pid: number) => string | undefined;
 
 export const startOf: StartOf = (pid) => {
@@ -17,16 +17,19 @@ export const startOf: StartOf = (pid) => {
 	}
 };
 
-/** The label value for what a process makes: its pid and start, so a reused pid is told apart. */
+/** `pid.start`, so a reused pid is told apart. */
 export function ownerOf(pid: number, start: StartOf = startOf): string {
 	const started = start(pid);
 	if (started === undefined) throw new Error(`the start of process ${pid} could not be read`);
 	return `${pid}.${started}`;
 }
 
-/** True only for an owner known to be gone. What it cannot read, it leaves. */
-export function ownerIsDead(owner: string, start: StartOf = startOf): boolean {
+/** `undefined` when `owner` is not `pid.start`. */
+export function ownerAlive(owner: string, start: StartOf = startOf): boolean | undefined {
 	const match = /^([1-9]\d*)\.([0-9a-f]+)$/.exec(owner);
-	if (!match) return false;
-	return start(Number(match[1])) !== match[2];
+	return match ? start(Number(match[1])) === match[2] : undefined;
 }
+
+/** True only when known gone; an unreadable owner is left alone. */
+export const ownerIsDead = (owner: string, start: StartOf = startOf): boolean =>
+	ownerAlive(owner, start) === false;

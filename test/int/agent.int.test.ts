@@ -1,56 +1,45 @@
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, inject, it } from "vitest";
 import { type AgentRun, runAgent } from "../../src/kernel/agent.ts";
 import { brief } from "../../src/kernel/brief.ts";
-import { setup } from "../../src/kernel/checks.ts";
-import { gitRunner } from "../../src/kernel/git.ts";
+import type { CheckOptions } from "../../src/kernel/checks.ts";
 import { BUILT_IN_REFUSED } from "../../src/kernel/refused.ts";
 import { changedPaths, makeResult } from "../../src/kernel/result.ts";
 import { removeTree, type Snapshot } from "../../src/kernel/snapshot.ts";
-import { type Input, takeInput } from "../../src/kernel/workspace.ts";
-import { makeRepo } from "../unit/support/repo.ts";
-import { FAKE_KEY, host, newRun, startPeer, USER } from "./support/containers.ts";
+import { tempDir } from "../unit/support/repo.ts";
+import {
+	FAKE_KEY,
+	host,
+	newRun,
+	setUp,
+	startPeer,
+	stepOptions,
+	USER,
+} from "./support/containers.ts";
 
-const git = gitRunner();
+const dir = tempDir("hull-agent-");
 let run = newRun();
-let dir: string;
-let input: Input;
+let base: CheckOptions;
 let snapshot: Snapshot;
 let peer: Awaited<ReturnType<typeof startPeer>>;
 const runs: AgentRun[] = [];
 
 beforeEach(async () => {
-	dir = mkdtempSync(path.join(tmpdir(), "hull-agent-"));
-	const source = makeRepo(path.join(dir, "src"), {
+	({ options: base } = await stepOptions(dir(), run, {
 		"a.txt": "a\n",
 		".gitignore": "node_modules/\n",
-	});
-	input = await takeInput(git, { source, ref: "HEAD", hostGit: path.join(dir, "host.git") });
-	mkdirSync(path.join(dir, "run"));
-	const done = await setup({
-		docker: host,
-		git,
-		run,
-		image: inject("agentImageId"),
-		input,
-		user: USER,
-		commands: ["mkdir node_modules && echo original > node_modules/m"],
-		root: path.join(dir, "run"),
-	});
-	if (done.result !== "passed") throw new Error(JSON.stringify(done));
-	snapshot = done.snapshot;
+	}));
+	snapshot = await setUp(base, ["mkdir node_modules && echo original > node_modules/m"]);
 	peer = await startPeer(run);
 });
 afterEach(async () => {
 	await host.removeRun(run);
 	run = newRun();
 	for (const one of runs.splice(0)) removeTree(one.dir);
-	removeTree(dir);
 });
 
-/** Runs the fake agent with a script, as the task. */
+/** The script is passed as the task. */
 async function agent(script: object, wallSeconds?: number) {
 	const prompt = brief({
 		task: `FAKE:${JSON.stringify(script)}`,
@@ -60,17 +49,17 @@ async function agent(script: object, wallSeconds?: number) {
 	});
 	const ran = await runAgent({
 		docker: host,
-		git,
+		git: base.git,
 		run,
 		image: inject("fakeAgentImageId"),
-		input,
+		input: base.input,
 		snapshot,
 		networks: peer,
 		proxy: peer.proxy,
 		user: USER,
 		prompt,
 		model: "claude-sonnet-5-5",
-		root: path.join(dir, "run"),
+		root: base.root,
 		...(wallSeconds !== undefined && { wallSeconds }),
 	});
 	runs.push(ran);
@@ -100,15 +89,15 @@ describe("runAgent", () => {
 		expect(seen.hello).toBe(200);
 		expect(seen.internet).toBe(false);
 
-		const result = await makeResult(git, {
-			input,
+		const result = await makeResult(base.git, {
+			input: base.input,
 			snapshot,
 			work: ran.work,
 			title: "t",
 			at: new Date(),
 		});
 		if (result.kind !== "made") throw new Error();
-		expect(await changedPaths(git, input, result.commit)).toEqual(["src/new.ts"]);
+		expect(await changedPaths(base.git, base.input, result.commit)).toEqual(["src/new.ts"]);
 		expect(readFileSync(path.join(snapshot.work, "node_modules/m"), "utf8")).toBe("original\n");
 	});
 

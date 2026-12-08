@@ -3,16 +3,14 @@ import path from "node:path";
 import type { Git } from "./git.ts";
 import { REPORT_PATH } from "./report.ts";
 import { byteLength, cleanText, headBytes } from "./text.ts";
-import { type Input, listTree, readBlob } from "./workspace.ts";
+import { type Input, isRegular, readBlob, treeByPath } from "./workspace.ts";
 
-/** A person's task, and what their repository tells agents. */
 export interface BriefInput {
 	readonly task: string;
-	/** From the base commit: `CLAUDE.md` and `AGENTS.md`, as found. */
+	/** From the base commit. */
 	readonly instructions: readonly RepoInstruction[];
-	/** The globs `.hull.json` adds to the built-in refused paths. */
+	/** Globs `.hull.json` adds. */
 	readonly refused: readonly string[];
-	/** The built-in refused paths. */
 	readonly builtIn: readonly string[];
 }
 
@@ -21,12 +19,12 @@ export interface RepoInstruction {
 	readonly text: string;
 }
 
-/** Each part a person or their repository wrote. */
+/** Per part a person or their repository wrote. */
 const MAX_PART = 32 * 1024;
-/** The files read from the base commit, at the root. */
+/** At the base commit's root. */
 export const INSTRUCTION_FILES = ["CLAUDE.md", "AGENTS.md"] as const;
 
-/** Content that holds the brief's boundary: it could end its block early. */
+/** Content holding the boundary could end its block early. */
 export class BoundaryInContent extends Error {
 	constructor(part: string) {
 		super(`${part} holds the brief's boundary`);
@@ -35,8 +33,8 @@ export class BoundaryInContent extends Error {
 }
 
 /**
- * The agent's prompt. What a person or their repository wrote is cleaned, capped and set between
- * markers that hold a random boundary, so nothing in it can pass for hull's own words.
+ * User and repository text is cleaned, capped and fenced by a random boundary, so none of it can
+ * pass for hull's own words.
  */
 export function brief(input: BriefInput, random: Uint8Array = randomBytes(16)): string {
 	const id = Buffer.from(random).toString("hex");
@@ -78,7 +76,7 @@ export function brief(input: BriefInput, random: Uint8Array = randomBytes(16)): 
 	return `${parts.join("\n\n")}\n`;
 }
 
-/** A link's target as a root-relative path, or `undefined` when it leaves the repository. */
+/** `undefined` when it leaves the repository. */
 function resolveLink(from: string, target: string): string | undefined {
 	if (target.startsWith("/")) return undefined;
 	const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(from), target));
@@ -86,13 +84,11 @@ function resolveLink(from: string, target: string): string | undefined {
 }
 
 /**
- * `CLAUDE.md` and `AGENTS.md` at the root of the base commit, through at most one link inside the
- * repository. Read from the commit, so an agent's edit cannot steer a later step of the run.
+ * Follows at most one link inside the repository. Read from the commit, so an agent's edit cannot
+ * steer a later step.
  */
 export async function repoInstructions(git: Git, input: Input): Promise<RepoInstruction[]> {
-	const tree = new Map(
-		(await listTree(git, input.hostGit, input.commit)).map((entry) => [entry.path, entry]),
-	);
+	const tree = await treeByPath(git, input.hostGit, input.commit);
 	const found: RepoInstruction[] = [];
 	for (const name of INSTRUCTION_FILES) {
 		let entry = tree.get(name);
@@ -101,7 +97,7 @@ export async function repoInstructions(git: Git, input: Input): Promise<RepoInst
 			const resolved = target && resolveLink(name, target.toString("utf8"));
 			entry = resolved === undefined ? undefined : tree.get(resolved);
 		}
-		if (entry === undefined || (entry.mode !== "100644" && entry.mode !== "100755")) continue;
+		if (entry === undefined || !isRegular(entry.mode)) continue;
 		const blob = await readBlob(git, input.hostGit, entry.id, 4 * MAX_PART);
 		const text = blob === undefined ? "[too large to include]" : blob.toString("utf8");
 		found.push({ name, text });

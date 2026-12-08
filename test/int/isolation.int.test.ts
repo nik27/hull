@@ -5,6 +5,7 @@ import type { RunId } from "../../src/kernel/docker/spec.ts";
 import {
 	agentSpec,
 	defaultGateway,
+	finish,
 	host,
 	newRun,
 	type Probed,
@@ -17,8 +18,8 @@ import {
 	type Target,
 } from "./support/containers.ts";
 
-// Every target is tried twice: from a sealed container, and from a twin that shows the same probe
-// can succeed. The peer is the run's model proxy.
+// Each target is tried from a sealed container and from an unsealed twin that proves the probe can
+// succeed. The peer is the run's model proxy.
 
 let run: RunId;
 let otherRun: RunId;
@@ -47,17 +48,13 @@ const UNREACHABLE = { reached: false, error: "ENETUNREACH" };
 
 describe("a sealed container", () => {
 	it("runs the pinned CLI", async () => {
-		const container = await host.start(
+		const { code, stdout } = await finish(
 			agentSpec(run, {
 				command: ["claude", "--version"],
 				networks: [{ network: peer.sealed.name }],
 			}),
 		);
-		let stdout = "";
-		container.stdout.on("data", (chunk) => {
-			stdout += chunk;
-		});
-		expect((await container.exit).code).toBe(0);
+		expect(code).toBe(0);
 		expect(stdout.split(" ")[0]).toBe("2.1.331");
 	});
 
@@ -125,7 +122,7 @@ describe("a sealed container", () => {
 	it("has no route to the metadata address", async () => {
 		const target: Target = { kind: "connect", host: "169.254.169.254", port: 80 };
 		expect(await sealed(target)).toEqual(UNREACHABLE);
-		// Whether anything answers depends on where this runs; that a route exists does not.
+		// Whether anything answers depends on the host; that a route exists does not.
 		expect((await plain(target)).error).not.toBe("ENETUNREACH");
 	});
 

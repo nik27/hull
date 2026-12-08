@@ -11,47 +11,37 @@ import {
 } from "node:fs";
 import path from "node:path";
 
-/**
- * What setup left: the untracked paths of its checkout, and its HOME. Every container mounts a copy
- * of them at the same paths, as `.venv` and editable installs hold absolute ones.
- */
+/** Copies mount at the same paths everywhere: `.venv` and editable installs hold absolute ones. */
 export interface Snapshot {
-	/** The setup checkout. No container mounts it again. */
+	/** No container mounts it again. */
 	readonly work: string;
 	readonly home: string;
-	/** Relative to `work`, a directory as one entry. */
+	/** Relative to `work`; a directory is one entry. */
 	readonly paths: readonly string[];
-	/** Tracked files setup made executable, as package managers do to a workspace package's programs. */
+	/** Tracked files setup made executable, as package managers do to workspace bins. */
 	readonly executable: readonly string[];
 }
 
-/** The checkout would put something where the snapshot has to go. */
 export class SnapshotConflict extends Error {
-	/** Untrusted. */
-	readonly path: string;
-
 	constructor(file: string, why: string) {
 		super(`${why}: ${JSON.stringify(file)}`);
 		this.name = "SnapshotConflict";
-		this.path = file;
 	}
 }
 
 const COPY = {
 	recursive: true,
-	// A link stays the link it is: the host follows none of what setup wrote.
+	// Links copied as links: the host follows none of what setup wrote.
 	verbatimSymlinks: true,
 	dereference: false,
 	force: false,
 	errorOnExist: true,
 	preserveTimestamps: true,
-	// A clone where the filesystem has them: node_modules is copied once per check.
+	// Clone where supported: node_modules is copied once per check.
 	mode: constants.COPYFILE_FICLONE,
 } as const;
 
-const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
-
-/** Makes `relative`'s parents in `root`, refusing any that is a link or a file, and returns its path. */
+/** Refuses a parent that is a link or a file. */
 function placeIn(root: string, relative: string): string {
 	const parts = relative.split("/");
 	if (parts.some((part) => part === "" || part === "." || part === "..")) {
@@ -60,28 +50,17 @@ function placeIn(root: string, relative: string): string {
 	let at = root;
 	for (const part of parts.slice(0, -1)) {
 		at = path.join(at, part);
-		try {
-			if (!lstatSync(at).isDirectory())
-				throw new SnapshotConflict(relative, "a parent is not a directory");
-		} catch (error) {
-			if (!missing(error)) throw error;
-			mkdirSync(at);
-		}
+		const stat = lstatSync(at, { throwIfNoEntry: false });
+		if (stat === undefined) mkdirSync(at);
+		else if (!stat.isDirectory())
+			throw new SnapshotConflict(relative, "a parent is not a directory");
 	}
 	const target = path.join(at, parts.at(-1) ?? "");
-	try {
-		lstatSync(target);
-	} catch (error) {
-		if (missing(error)) return target;
-		throw error;
-	}
+	if (lstatSync(target, { throwIfNoEntry: false }) === undefined) return target;
 	throw new SnapshotConflict(relative, "the checkout already has it");
 }
 
-/**
- * Copies the snapshot into a checkout, `work`, and to `home`, which must not exist yet. Writes
- * nowhere but below them, whatever links the checkout or the snapshot hold.
- */
+/** `home` must not exist. Writes only below `work` and `home`, whatever links they hold. */
 export function copySnapshot(snapshot: Snapshot, work: string, home: string): void {
 	for (const relative of snapshot.paths) {
 		const from = path.join(snapshot.work, relative);
@@ -94,30 +73,21 @@ export function copySnapshot(snapshot: Snapshot, work: string, home: string): vo
 	cpSync(snapshot.home, home, COPY);
 }
 
-/**
- * Makes a regular file of the checkout executable, as setup left it. Follows no link: a path the
- * checkout does not have as a regular file, below directories only, is left as it is.
- */
+/** Follows no link: skips a path that is not a regular file below plain directories. */
 function markExecutable(root: string, relative: string): void {
 	const parts = relative.split("/");
 	if (parts.some((part) => part === "" || part === "." || part === "..")) return;
 	let at = root;
 	for (const [i, part] of parts.entries()) {
 		at = path.join(at, part);
-		let stat: ReturnType<typeof lstatSync>;
-		try {
-			stat = lstatSync(at);
-		} catch (error) {
-			if (missing(error)) return;
-			throw error;
-		}
+		const stat = lstatSync(at, { throwIfNoEntry: false });
 		const last = i === parts.length - 1;
-		if (last ? !stat.isFile() : !stat.isDirectory()) return;
+		if (stat === undefined || (last ? !stat.isFile() : !stat.isDirectory())) return;
 	}
 	chmodSync(at, 0o755);
 }
 
-/** Makes every directory below `dir` writable, following no link, so all of it can be removed. */
+/** Follows no link. */
 function unlock(dir: string): void {
 	chmodSync(dir, 0o700);
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -125,7 +95,7 @@ function unlock(dir: string): void {
 	}
 }
 
-/** Removes a tree that a container wrote, read-only directories (a Go module cache) included. */
+/** Handles read-only directories a container wrote (a Go module cache). */
 export function removeTree(dir: string): void {
 	try {
 		rmSync(dir, { recursive: true, force: true });
