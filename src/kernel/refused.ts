@@ -15,7 +15,11 @@ export const BUILT_IN_REFUSED = [
 	"**/.mcp.json",
 	".hull.json",
 	"**/.envrc",
-	".vscode/tasks.json",
+	"**/.vscode/tasks.json",
+	"**/.vscode/launch.json",
+	"**/.vscode/settings.json",
+	"**/.cargo/config",
+	"**/.cargo/config.toml",
 	".devcontainer/**",
 ] as const;
 
