@@ -91,6 +91,29 @@ describe("renderRun", () => {
 		expect(reviewed).not.toMatch(UNSAFE);
 	});
 
+	it("shows the pull request, or why it failed", () => {
+		const at = "2026-12-08T11:00:00.000Z";
+		const url = "https://github.com/o/r/pull/7";
+		const opened = renderRun({ ...ended, delivery: { to: "github", at, url, draft: true } });
+		expect(opened).toContain(`pr        ${url} (draft)\n`);
+		const failed = renderRun({ ...ended, delivery: { to: "github", at, error: `no${HOSTILE}` } });
+		expect(failed).toContain(
+			"pr        failed; hull deliver 20261208-101500-ab12 tries again\n    │ noabcdef31mg\n",
+		);
+		expect(failed).not.toMatch(UNSAFE);
+		const both = renderRun({ ...ended, delivery: { to: "github", at, url, error: "503" } });
+		expect(both).toContain(`pr        ${url}\n          failed; hull deliver`);
+	});
+
+	it("shows a named pipeline and the context's size, not its text", () => {
+		const text = renderRun({ ...ended, pipeline: `bugfix${HOSTILE}`, context: "é issue" });
+		expect(text).toContain("context   8 bytes, quoted to the agent\n");
+		expect(text).toContain("pipeline  bugfixabcdef31mg\n");
+		expect(text).not.toContain("é issue");
+		expect(text).not.toMatch(UNSAFE);
+		expect(renderRun(ended)).not.toMatch(/^(pipeline|context) /m);
+	});
+
 	it("marks only a delivered branch as verified", () => {
 		const { reason: _, ...rest } = ended;
 		const delivered = renderRun({ ...rest, outcome: "delivered" });

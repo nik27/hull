@@ -112,9 +112,16 @@ describe("headers", () => {
 			cookie: "c",
 			"content-type": "application/json",
 			"anthropic-version": "2023-06-01",
+			"anthropic-beta": "claude-code-20250219",
+			"anthropic-dangerous-direct-browser-access": "true",
+			"anthropic-x": "1",
 			"x-stainless-os": "Linux",
 		});
-		expect(out).toEqual({ "content-type": "application/json", "anthropic-version": "2023-06-01" });
+		expect(out).toEqual({
+			"content-type": "application/json",
+			"anthropic-version": "2023-06-01",
+			"anthropic-beta": "claude-code-20250219",
+		});
 		const back = relayedHeaders({
 			connection: "x-drop",
 			"x-drop": "1",

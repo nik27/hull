@@ -25,3 +25,13 @@ const ESCAPES =
 
 /** Safe for a terminal: no escape sequence left to run. */
 export const safeText = (text: string): string => cleanText(text.replace(ESCAPES, ""));
+
+/**
+ * A Markdown code block that `text` cannot close: its fence is longer than any backtick run in it.
+ * Inside, nothing renders: no mention, link, image or HTML.
+ */
+export function codeBlock(text: string): string {
+	const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
+	const fence = "`".repeat(Math.max(3, longest + 1));
+	return `${fence}text\n${text}\n${fence}`;
+}

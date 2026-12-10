@@ -12,7 +12,7 @@ const ok = (probes: Partial<Probes>) =>
 
 describe("doctor", () => {
 	it("passes a good machine", () => {
-		expect(ok({})).toEqual({ docker: true, buildx: true, git: true, node: true });
+		expect(ok({})).toEqual({ docker: true, buildx: true, git: true, node: true, key: true });
 	});
 
 	it.each<[Partial<Probes>, string]>([
@@ -36,6 +36,22 @@ describe("doctor", () => {
 			detail: "Cannot connect to the Docker daemon",
 		});
 		expect(render(checks)).toMatch(/^FAIL {2}docker/);
-		expect(render(checks).split("\n").filter(Boolean)).toHaveLength(4);
+		expect(render(checks).split("\n").filter(Boolean)).toHaveLength(5);
+	});
+
+	it("fails a key with whitespace, passes a clean or absent one", () => {
+		const key = (value?: string) => doctor(GOOD, value).find((c) => c.name === "key");
+		expect(key("sk-ant-api03-x\n")).toMatchObject({
+			ok: false,
+			detail: expect.stringMatching(/whitespace/),
+		});
+		expect(key("sk-ant api03")).toMatchObject({ ok: false });
+		expect(key("sk-ant-api03-x")).toEqual({
+			name: "key",
+			ok: true,
+			detail: "ANTHROPIC_API_KEY set",
+		});
+		expect(key(undefined)).toMatchObject({ ok: true, detail: expect.stringMatching(/not set/) });
+		expect(render(doctor(GOOD, "a b"))).not.toContain("a b");
 	});
 });

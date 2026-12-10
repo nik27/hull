@@ -49,6 +49,15 @@ export interface GitCall {
 	readonly stdin?: string;
 	/** Author and committer. */
 	readonly identity?: Identity;
+	/** The one https remote this call may reach, with a header sent to it only. */
+	readonly remote?: Remote;
+}
+
+export interface Remote {
+	/** `https://host[:port]`. */
+	readonly origin: string;
+	/** One `Name: value` line. */
+	readonly header: string;
 }
 
 export interface Identity {
@@ -108,6 +117,38 @@ const ENV = {
 	GIT_ADVICE: "0",
 } as const;
 
+const ORIGIN = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/;
+const HEADER = /^[A-Za-z0-9-]+: [\x20-\x7e]+$/;
+
+/**
+ * Git's environment for a call. A remote's header goes in through `GIT_CONFIG_*`, never argv,
+ * where any process on the host could read it.
+ */
+export function gitEnv(path: string, call: GitCall): Record<string, string> {
+	const env: Record<string, string> = { PATH: path, ...ENV };
+	if (call.index !== undefined) env.GIT_INDEX_FILE = call.index;
+	if (call.remote) {
+		const { origin, header } = call.remote;
+		// A newline would add a header, or a setting, of its own.
+		if (!ORIGIN.test(origin)) throw new Error("a remote's origin is https://host[:port]");
+		if (!HEADER.test(header)) throw new Error("a remote's header is one Name: value line");
+		env.GIT_ALLOW_PROTOCOL = "https";
+		env.GIT_CONFIG_COUNT = "1";
+		env.GIT_CONFIG_KEY_0 = `http.${origin}/.extraHeader`;
+		env.GIT_CONFIG_VALUE_0 = header;
+	}
+	if (call.identity) {
+		const { name, email, at } = call.identity;
+		const date = `@${Math.floor(at.getTime() / 1000)} +0000`;
+		for (const who of ["AUTHOR", "COMMITTER"]) {
+			env[`GIT_${who}_NAME`] = name;
+			env[`GIT_${who}_EMAIL`] = email;
+			env[`GIT_${who}_DATE`] = date;
+		}
+	}
+	return env;
+}
+
 /** On the command line, so they win over a repository's own config. */
 const CONFIG = [
 	"core.hooksPath=/dev/null",
@@ -143,22 +184,18 @@ function globals(call: GitCall): string[] {
 
 /**
  * Nothing of the host's: no outside config, prompt, hook, fsmonitor, replaced or lazily fetched
- * object, and no protocol but local files.
+ * object, and no protocol but local files, or the one https remote a call names.
  */
 export function gitRunner(path: string = process.env.PATH ?? ""): Git {
 	return (args, call) => {
 		const { maxBytes = DEFAULT_MAX_BYTES } = call;
 		return new Promise((resolve, reject) => {
-			const env: Record<string, string> = { PATH: path, ...ENV };
-			if (call.index !== undefined) env.GIT_INDEX_FILE = call.index;
-			if (call.identity) {
-				const { name, email, at } = call.identity;
-				const date = `@${Math.floor(at.getTime() / 1000)} +0000`;
-				for (const who of ["AUTHOR", "COMMITTER"]) {
-					env[`GIT_${who}_NAME`] = name;
-					env[`GIT_${who}_EMAIL`] = email;
-					env[`GIT_${who}_DATE`] = date;
-				}
+			let env: Record<string, string>;
+			try {
+				env = gitEnv(path, call);
+			} catch (error) {
+				reject(error);
+				return;
 			}
 			const child = spawn("git", [...globals(call), ...args], {
 				cwd: tmpdir(),

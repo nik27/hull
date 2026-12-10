@@ -3,10 +3,7 @@ import type { StreamReport } from "../../src/kernel/claude.ts";
 import { callKind, callWallSeconds, retryInfra } from "../../src/kernel/context.ts";
 import type { Decision } from "../../src/kernel/outcome.ts";
 import {
-	type AgentCall,
-	type AgentResult,
 	type CheckResult,
-	type Delivery,
 	type KernelState,
 	type ReviewResult,
 	type RunContext,
@@ -16,8 +13,8 @@ import {
 } from "../../src/kernel/pipeline.ts";
 import type { Report } from "../../src/kernel/report.ts";
 import type { Finding } from "../../src/kernel/review.ts";
-import type { CommandFailed } from "../../src/kernel/store.ts";
 import { defaultPipeline, sameFailure } from "../../src/modules/default.ts";
+import { commit, DONE, failure, fakeContext, red } from "./support/context.ts";
 
 const DELIVERED: Decision = { outcome: "delivered" };
 const VERIFIED: KernelState = { head: "c2", branch: "hull/x", passed: "c2", report: "done" };
@@ -71,87 +68,6 @@ describe("runPipeline", () => {
 		await expect(runPipeline(ctx(), boom, () => ({}))).rejects.toThrow("boom");
 		await expect(runPipeline(ctx(true), boom, () => ({ ended }))).rejects.toThrow("boom");
 	});
-
-	it("hands only a settled delivered result to the delivery", async () => {
-		const given: unknown[] = [];
-		const delivery: Delivery = {
-			name: "spy",
-			deliver: async (_, result) => {
-				given.push(result);
-				return { branch: result.branch };
-			},
-		};
-		const pipeline = async () => DELIVERED;
-		await runPipeline(ctx(), pipeline, () => ({ ...VERIFIED, passed: "c1" }), delivery);
-		expect(given).toEqual([]);
-		await expect(runPipeline(ctx(), pipeline, () => VERIFIED, delivery)).resolves.toEqual(
-			DELIVERED,
-		);
-		expect(given).toEqual([{ commit: "c2", branch: "hull/x" }]);
-	});
-});
-
-const failure = (stdoutTail: string): CommandFailed => ({
-	step: "verify",
-	command: "pnpm test",
-	code: 1,
-	timedOut: false,
-	stdoutTail,
-	stderrTail: "",
-});
-const DONE: Report = { status: "done", summary: "", assumptions: [] };
-
-const CLEAN = (commit: string): ReviewResult => ({
-	kind: "findings",
-	commit,
-	findings: [],
-	blocking: [],
-});
-
-/**
- * Plays `results` to `agent()`, `checks` to `check()` and `reviews` to `review()` (a clean review
- * when none is given); records what each call got.
- */
-function fakeContext(results: AgentResult[], checks: CheckResult[], reviews?: ReviewResult[]) {
-	const calls: AgentCall[] = [];
-	let checked = 0;
-	let reviewed = 0;
-	const ctx: RunContext = {
-		task: "t",
-		signal: new AbortController().signal,
-		spend: () => 0,
-		event: () => {},
-		async agent(call = {}) {
-			calls.push(call);
-			const next = results[calls.length - 1];
-			if (next === undefined) throw new Error("no more agent results");
-			return next;
-		},
-		async check() {
-			const next = checks[checked++];
-			if (next === undefined) throw new Error("no more checks");
-			return next;
-		},
-		async review() {
-			const next = reviews === undefined ? CLEAN("c") : reviews[reviewed];
-			reviewed++;
-			if (next === undefined) throw new Error("no more reviews");
-			return next;
-		},
-	};
-	return { ctx, calls, checks: () => checked, reviews: () => reviewed };
-}
-
-const commit = (n: number, report: Report = DONE): AgentResult => ({
-	kind: "commit",
-	commit: `c${n}`,
-	changed: ["a"],
-	report,
-});
-const red = (n: number, tail = `fail ${n}`): CheckResult => ({
-	passed: false,
-	commit: `c${n}`,
-	failed: failure(tail),
 });
 
 describe("defaultPipeline", () => {

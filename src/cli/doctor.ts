@@ -32,8 +32,24 @@ const RULES: Record<keyof Probes, (out: string) => [ok: boolean, detail: string]
 	],
 };
 
-export function doctor(probes: Probes): Check[] {
-	return (Object.keys(RULES) as (keyof Probes)[]).map((name) => {
+/** A key with whitespace (a trailing newline) gives a 500 on every request, so it is refused. */
+export function keyCheck(key: string | undefined): Check {
+	if (key === undefined || key === "") {
+		return { name: "key", ok: true, detail: "ANTHROPIC_API_KEY not set (api-key runs need it)" };
+	}
+	if (/\s/.test(key)) {
+		return {
+			name: "key",
+			ok: false,
+			detail: "ANTHROPIC_API_KEY holds whitespace; set it without any",
+		};
+	}
+	return { name: "key", ok: true, detail: "ANTHROPIC_API_KEY set" };
+}
+
+/** The tools hull needs, then `key`, the api key in the environment. */
+export function doctor(probes: Probes, key?: string): Check[] {
+	const tools = (Object.keys(RULES) as (keyof Probes)[]).map((name) => {
 		try {
 			const [ok, detail] = RULES[name](probes[name]().trim());
 			return { name, ok, detail };
@@ -42,6 +58,7 @@ export function doctor(probes: Probes): Check[] {
 			return { name, ok: false, detail };
 		}
 	});
+	return [...tools, keyCheck(key)];
 }
 
 /** The docker CLI gets only the variables it reads. */

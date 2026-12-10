@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
 	appendFileSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -9,11 +10,12 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { ownerAlive, startOf as psStartOf, type StartOf } from "./docker/owner.ts";
+import { ownerAlive, ownerIsDead, startOf as psStartOf, type StartOf } from "./docker/owner.ts";
 import type { RunId } from "./docker/spec.ts";
 import type { SecretMatcher } from "./leak.ts";
 import type { Report } from "./report.ts";
 import type { Finding } from "./review.ts";
+import { removeTree } from "./snapshot.ts";
 
 export type Outcome = "delivered" | "needs_you" | "failed" | "stopped";
 
@@ -83,6 +85,10 @@ export interface RunRecord {
 	readonly endedAt?: string;
 	/** Untrusted. */
 	readonly task: string;
+	/** From `--context`; fenced into every brief as quoted material. Untrusted. */
+	readonly context?: string;
+	/** Absent for the default. */
+	readonly pipeline?: string;
 	readonly repo: string;
 	readonly ref: string;
 	readonly base?: string;
@@ -104,6 +110,20 @@ export interface RunRecord {
 	readonly failed?: CommandFailed;
 	/** The last review, blocking findings first. */
 	readonly review?: { readonly commit: string; readonly findings: readonly Finding[] };
+	/** The last delivery as a pull request, written after the run ended. */
+	readonly delivery?: PullRequestDelivery;
+}
+
+export interface PullRequestDelivery {
+	/** The delivery's name. */
+	readonly to: string;
+	readonly at: string;
+	readonly base?: string;
+	readonly url?: string;
+	readonly number?: number;
+	readonly draft?: boolean;
+	/** Why it failed; the run stays delivered. */
+	readonly error?: string;
 }
 
 /** `text` may hold untrusted parts. */
@@ -250,6 +270,16 @@ export function readRecord(home: string, id: string): RunRecord | undefined {
 	return parseRecord(text);
 }
 
+/** Changes an ended run's record; only delivery does, after the run. */
+export function updateEnded(home: string, id: string, change: Partial<RunRecord>): RunRecord {
+	const record = readRecord(home, id);
+	if (record === undefined) throw new UnknownRun(id);
+	if (record.state !== "ended") throw new Error(`run ${id} has not ended`);
+	const updated = { ...record, ...change };
+	writeRecord(runDir(home, id), updated);
+	return updated;
+}
+
 /** Newest first; unreadable runs left out. */
 export function listRuns(home: string): RunRecord[] {
 	let names: string[];
@@ -264,6 +294,36 @@ export function listRuns(home: string): RunRecord[] {
 		.sort()
 		.reverse()
 		.flatMap((id) => readRecord(home, id) ?? []);
+}
+
+/**
+ * Removes the scratch directory (the agent's work and home, any planted token) of each run whose
+ * owner is known dead: a killed hull process never removed its own. Records and events stay; a live,
+ * unreadable or unknown owner is left alone, and so is a scratch directory that will not go.
+ * Returns the swept ids.
+ */
+export function sweepScratch(
+	home: string,
+	isDead: (owner: string) => boolean = ownerIsDead,
+): string[] {
+	let names: string[];
+	try {
+		names = readdirSync(runsDir(home));
+	} catch {
+		return [];
+	}
+	return names.filter(isRunId).filter((id) => {
+		const scratch = path.join(runDir(home, id), SCRATCH_DIR);
+		try {
+			if (lstatSync(scratch, { throwIfNoEntry: false }) === undefined) return false;
+			const record = readRecord(home, id);
+			if (record === undefined || !isDead(record.owner)) return false;
+			removeTree(scratch);
+			return true;
+		} catch {
+			return false;
+		}
+	});
 }
 
 /** From byte `offset`. A cut last line waits for the next read. */

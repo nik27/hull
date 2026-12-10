@@ -1,8 +1,10 @@
-# The full suite, sealing probes included, on native Linux Docker. Full CI comes later.
+# The full suite, sealing probes included, on native Linux Docker, and the README's install path.
 name: linux
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [develop]
   push:
     branches: ["milestone/**"]
 
@@ -34,3 +36,31 @@ jobs:
           pnpm --version
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
+
+  # The README's Requirements and Install sections, on a runner with no pnpm of its own.
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: hull
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: hull/.tool-versions
+      - name: pnpm, and a global bin directory as `pnpm setup` makes
+        run: |
+          npm install -g pnpm@10
+          echo "PNPM_HOME=$RUNNER_TEMP/pnpm" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/pnpm" >> "$GITHUB_PATH"
+      - name: Install
+        working-directory: hull
+        run: |
+          pnpm install
+          pnpm link --global
+      - name: hull doctor, from outside the clone
+        working-directory: ${{ runner.temp }}
+        run: |
+          command -v hull
+          hull doctor

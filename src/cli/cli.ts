@@ -1,11 +1,16 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import path from "node:path";
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
+import { MAX_PART } from "../kernel/brief.ts";
 import { EFFORTS, type Effort, MAX_TURNS } from "../kernel/claude.ts";
+import { checkDelivery, deliverRun, type GitHubAccess, NotDeliverable } from "../kernel/deliver.ts";
 import type { Docker } from "../kernel/docker/docker.ts";
-import { ownerOf, type StartOf } from "../kernel/docker/owner.ts";
-import { gitRunner } from "../kernel/git.ts";
+import { ownerIsDead, ownerOf, type StartOf } from "../kernel/docker/owner.ts";
+import { type Git, gitRunner } from "../kernel/git.ts";
+import { DeliveryError, type GitHubSite, githubToken, RETRY } from "../kernel/github.ts";
 import { type SecretMatcher, secretMatcher } from "../kernel/leak.ts";
 import { exitCode } from "../kernel/outcome.ts";
+import type { Delivery, Pipeline } from "../kernel/pipeline.ts";
 import { PRICES } from "../kernel/proxy/prices.ts";
 import {
 	DEFAULT_MODEL,
@@ -23,7 +28,9 @@ import {
 	readEvents,
 	readRecord,
 	settled,
+	sweepScratch,
 } from "../kernel/store.ts";
+import { deliveries, pipelines } from "../modules/index.ts";
 import {
 	branchText,
 	dollars,
@@ -36,12 +43,16 @@ import {
 
 export const USAGE = `usage:
   hull run "<task>" [--repo <path>] [--ref <ref>] [--model <id>] [--effort <level>]
-           [--auth api-key|subscription]
+           [--auth api-key|subscription] [--pipeline <name>] [--context <file>]
+           [--deliver branch|github] [--base <branch>]
+  hull deliver <id> [--base <branch>]
   hull ls
   hull show <id> [--follow]
   hull stop <id>
   hull doctor
 `;
+
+const DEFAULT_PIPELINE = "default";
 
 const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const;
 /**
@@ -73,6 +84,7 @@ export interface CliDeps {
 	readonly pid: number;
 	readonly user: { readonly uid: number; readonly gid: number };
 	readonly doctor: () => number;
+	readonly github: GitHubSite;
 }
 
 class UsageError extends Error {}
@@ -98,8 +110,17 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		model: { type: "string", default: DEFAULT_MODEL },
 		effort: { type: "string" },
 		auth: { type: "string", default: "api-key" },
+		deliver: { type: "string", default: "branch" },
+		base: { type: "string" },
+		pipeline: { type: "string", default: DEFAULT_PIPELINE },
+		context: { type: "string" },
 	});
 	const task = one(positionals, "task, in quotes");
+	const pipeline = pipelineNamed(values.pipeline);
+	const delivery = deliveryNamed(values.deliver);
+	if (values.base !== undefined && delivery.pullRequest === undefined) {
+		throw new UsageError("--base is for a delivery that opens a pull request");
+	}
 	if (task.trim() === "") throw new UsageError("the task is blank");
 	const { model, effort } = values;
 	if (!PRICES.has(model)) {
@@ -108,12 +129,28 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 	if (effort !== undefined && !EFFORTS.includes(effort as Effort)) {
 		throw new UsageError(`unknown effort; known: ${EFFORTS.join(", ")}`);
 	}
+	let context: string | undefined;
+	if (values.context !== undefined) {
+		try {
+			context = readContext(path.resolve(deps.cwd, values.context));
+		} catch (error) {
+			if (!(error instanceof ContextRefused)) throw error;
+			deps.err(`hull run --context: ${error.message}\n`);
+			return 1;
+		}
+	}
 	let auth: RunAuth;
 	let secret: SecretMatcher | undefined;
 	if (values.auth === "api-key") {
 		const key = deps.env.ANTHROPIC_API_KEY;
 		if (key === undefined || key.trim() === "") {
 			deps.err("hull run needs ANTHROPIC_API_KEY; it reaches only the run's model proxy\n");
+			return 1;
+		}
+		if (/\s/.test(key)) {
+			deps.err(
+				"hull run: ANTHROPIC_API_KEY holds whitespace, such as a trailing newline; set it without any\n",
+			);
 			return 1;
 		}
 		auth = { kind: "api-key", key };
@@ -131,14 +168,34 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		throw new UsageError("unknown auth; known: api-key, subscription");
 	}
 	const subscription = auth.kind === "subscription";
+	const repo = path.resolve(deps.cwd, values.repo);
+	let access: GitHubAccess | undefined;
+	let base = values.base;
+	if (delivery.pullRequest !== undefined) {
+		access = githubAccess(deps);
+		if (access === undefined) return 1;
+		try {
+			const source = { repo, ref: values.ref, ...(base !== undefined && { base }) };
+			base = (await checkDelivery(access, source)).base;
+		} catch (error) {
+			if (!(error instanceof NotDeliverable || error instanceof DeliveryError)) throw error;
+			const said = secretMatcher(access.token).redact(error.message);
+			deps.err(`hull run --deliver ${delivery.name}: ${said}\n`);
+			return 1;
+		}
+	}
 
+	// What a killed run left, before this one starts.
+	sweepScratch(hullHome(deps.env), (owner) => ownerIsDead(owner, deps.startOf));
 	const files = createNew(hullHome(deps.env), secret, (id) => ({
 		id,
 		state: "running",
 		owner: ownerOf(deps.pid, deps.startOf),
 		startedAt: new Date().toISOString(),
 		task,
-		repo: path.resolve(deps.cwd, values.repo),
+		...(context !== undefined && { context }),
+		...(values.pipeline !== DEFAULT_PIPELINE && { pipeline: values.pipeline }),
+		repo,
 		ref: values.ref,
 		model,
 		...(effort !== undefined && { effort }),
@@ -188,6 +245,7 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 			files,
 			auth,
 			user: deps.user,
+			pipeline,
 			signal: controller.signal,
 			onEvent: (event) => deps.out(renderEvent(event)),
 		});
@@ -204,7 +262,127 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 	const branch = branchText(record);
 	if (branch !== undefined) deps.out(` · branch ${branch}`);
 	deps.out(`\nhull show ${id}\n`);
-	return exitCode(record.outcome);
+	if (access === undefined || record.outcome !== "delivered") return exitCode(record.outcome);
+	const secrets = secret === undefined ? [] : [secret];
+	return pullRequest(deps, {
+		...access,
+		id,
+		delivery,
+		secrets,
+		...(base !== undefined && { base }),
+	});
+}
+
+function pipelineNamed(name: string): Pipeline {
+	const pipeline = Object.hasOwn(pipelines, name) ? pipelines[name] : undefined;
+	if (pipeline === undefined) {
+		throw new UsageError(`unknown pipeline; known: ${Object.keys(pipelines).join(", ")}`);
+	}
+	return pipeline;
+}
+
+class ContextRefused extends Error {}
+
+/**
+ * A regular UTF-8 file of at most 32 KiB, not blank. Opened without blocking, so a FIFO is refused
+ * rather than waited on.
+ */
+function readContext(file: string): string {
+	let fd: number;
+	try {
+		fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code ?? "unreadable";
+		throw new ContextRefused(`cannot open ${oneLine(file)} (${code})`);
+	}
+	try {
+		if (!fstatSync(fd).isFile()) throw new ContextRefused("not a regular file");
+		const bytes = Buffer.alloc(MAX_PART + 1);
+		let size = 0;
+		for (let read = 1; read > 0 && size < bytes.length; size += read) {
+			read = readSync(fd, bytes, size, bytes.length - size, null);
+		}
+		if (size > MAX_PART) throw new ContextRefused(`larger than ${MAX_PART} bytes`);
+		let text: string;
+		try {
+			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+		} catch {
+			throw new ContextRefused("not valid UTF-8");
+		}
+		if (text.trim() === "") throw new ContextRefused("the file is blank");
+		return text;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function deliveryNamed(name: string): Delivery {
+	const delivery = Object.hasOwn(deliveries, name) ? deliveries[name] : undefined;
+	if (delivery === undefined) {
+		throw new UsageError(`unknown delivery; known: ${Object.keys(deliveries).join(", ")}`);
+	}
+	return delivery;
+}
+
+function githubAccess(deps: CliDeps, git: Git = gitRunner()): GitHubAccess | undefined {
+	const token = githubToken(deps.env);
+	if (token === undefined || token.length < 16) {
+		deps.err("a pull request needs GH_TOKEN or GITHUB_TOKEN (`GH_TOKEN=$(gh auth token)` works)\n");
+		return undefined;
+	}
+	return { git, site: deps.github, token, retry: { ...RETRY, sleep: deps.sleep } };
+}
+
+/** Exit 0 with the PR, 2 when it failed: the run stays delivered and `hull deliver` tries again. */
+async function pullRequest(
+	deps: CliDeps,
+	options: GitHubAccess & {
+		readonly id: string;
+		readonly delivery: Delivery;
+		readonly base?: string;
+		readonly secrets: readonly SecretMatcher[];
+	},
+): Promise<number> {
+	let record: RunRecord;
+	try {
+		record = await deliverRun({ ...options, home: hullHome(deps.env) });
+	} catch (error) {
+		if (!(error instanceof NotDeliverable)) throw error;
+		deps.err(`${error.message}\n`);
+		return 1;
+	}
+	const { delivery } = record;
+	const pr =
+		delivery?.url === undefined ? "" : `${delivery.url}${delivery.draft ? " (draft)" : ""}`;
+	if (delivery?.error === undefined && pr !== "") {
+		deps.out(`pull request ${pr}\n`);
+		return 0;
+	}
+	const before = pr === "" ? "" : `the pull request from before: ${pr}\n`;
+	deps.err(
+		`pull request failed: ${delivery?.error ?? "unknown"}\n${before}try again: hull deliver ${options.id}\n`,
+	);
+	return 2;
+}
+
+async function deliver(args: readonly string[], deps: CliDeps): Promise<number> {
+	const { values, positionals } = parse(args, { base: { type: "string" } });
+	const id = one(positionals, "run id");
+	const record = found(deps, id);
+	if (record === undefined) return 1;
+	const delivery = deliveryNamed(record.delivery?.to ?? "github");
+	const access = githubAccess(deps);
+	if (access === undefined) return 1;
+	const token = deps.env.CLAUDE_CODE_OAUTH_TOKEN?.trim() ?? "";
+	const secrets = token.length >= 16 ? [secretMatcher(token)] : [];
+	const base = values.base;
+	return pullRequest(deps, {
+		...access,
+		id,
+		delivery,
+		secrets,
+		...(base !== undefined && { base }),
+	});
 }
 
 /** On an id clash within one second, draws again. */
@@ -296,6 +474,8 @@ export async function cli(args: readonly string[], deps: CliDeps): Promise<numbe
 		switch (command) {
 			case "run":
 				return await run(rest, deps);
+			case "deliver":
+				return await deliver(rest, deps);
 			case "ls":
 				return ls(rest, deps);
 			case "show":

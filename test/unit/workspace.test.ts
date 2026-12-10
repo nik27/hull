@@ -82,6 +82,18 @@ describe("takeInput", () => {
 		expect(readFileSync(path.join(dir(), "w", "a"), "utf8")).toBe("a");
 	});
 
+	it("takes nothing from a git template directory", async () => {
+		const input = await take(repo({ "a.txt": "1" }));
+		const work = path.join(dir(), "w");
+		await checkout(git, input, work);
+		const own = path.join(work, ".git");
+		for (const gitDir of existsSync(own) ? [input.hostGit, own] : [input.hostGit]) {
+			for (const name of ["hooks", "description", "info"]) {
+				expect(existsSync(path.join(gitDir, name)), `${gitDir} ${name}`).toBe(false);
+			}
+		}
+	});
+
 	it("never runs the source's hooks or file monitor", async () => {
 		const source = repo({ "a.txt": "1" });
 		const marker = path.join(dir(), "ran");

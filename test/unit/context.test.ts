@@ -1,6 +1,8 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { brief } from "../../src/kernel/brief.ts";
 import {
+	agentBriefInput,
 	agentFacts,
 	type ContextOptions,
 	createContext,
@@ -105,6 +107,35 @@ describe("createContext", () => {
 	it("restores nothing when no commit was verified", async () => {
 		const { restore } = context({});
 		await expect(restore()).resolves.toBeUndefined();
+	});
+});
+
+describe("agentBriefInput", () => {
+	const instructions = [{ name: "CLAUDE.md", text: "Use tabs." }];
+
+	it("gives the call's instruction and the run's context to the brief", () => {
+		const input = agentBriefInput(
+			record({ context: "issue text" }),
+			{ instruction: "Write a failing test." },
+			instructions,
+			["infra/**"],
+		);
+		expect(input).toMatchObject({
+			task: "add a test",
+			context: "issue text",
+			instruction: "Write a failing test.",
+			instructions,
+			refused: ["infra/**"],
+		});
+		const prompt = brief(input, new Uint8Array(16));
+		expect(prompt).toContain("BEGIN step>>>\nWrite a failing test.\n");
+		expect(prompt).toContain("BEGIN context>>>\nissue text\n");
+	});
+
+	it("leaves both out when neither is given", () => {
+		const input = agentBriefInput(record(), {}, [], []);
+		expect(input).not.toHaveProperty("instruction");
+		expect(input).not.toHaveProperty("context");
 	});
 });
 

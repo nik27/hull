@@ -11,6 +11,7 @@
 	},
 	"formatter": {
 		"enabled": true,
+		"includes": ["**", "!skills/**/SKILL.md"],
 		"indentStyle": "tab",
 		"lineWidth": 100
 	},

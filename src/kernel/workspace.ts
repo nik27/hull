@@ -187,7 +187,11 @@ async function refuseTree(git: Git, gitDir: string, commit: string): Promise<voi
 }
 
 async function initBare(git: Git, gitDir: string, format: ObjectFormat): Promise<void> {
-	await must(git, ["init", "--quiet", "--bare", `--object-format=${format}`, gitDir], { gitDir });
+	await must(
+		git,
+		["init", "--quiet", "--bare", "--template=", `--object-format=${format}`, gitDir],
+		{ gitDir },
+	);
 }
 
 const FETCH = ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head"];

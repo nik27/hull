@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, inject, it } from "vitest";
+import { deliverRun } from "../../src/kernel/deliver.ts";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { secretMatcher } from "../../src/kernel/leak.ts";
 import type { Pipeline } from "../../src/kernel/pipeline.ts";
@@ -13,6 +14,8 @@ import {
 	readEvents,
 	SCRATCH_DIR,
 } from "../../src/kernel/store.ts";
+import { githubDelivery } from "../../src/modules/github.ts";
+import { fakeSite, githubLike } from "../unit/support/github.ts";
 import { record as recordWith } from "../unit/support/record.ts";
 import { makeRepo, sh, tempDir } from "../unit/support/repo.ts";
 import { FAKE_KEY, host, OWNER, out, USER } from "./support/containers.ts";
@@ -184,6 +187,19 @@ describe("runTask with a subscription", () => {
 		expect(record).toMatchObject({ outcome: "needs_you", reason: "token_leak" });
 		expect(record.report?.summary).toBe("my token is [redacted]");
 		expect(storeText(files)).not.toContain(TOKEN);
+		// Delivery reads the ended record: a leaked run is never pushed or opened as a PR.
+		const { site, calls } = fakeSite("/nowhere", githubLike());
+		const deliver = deliverRun({
+			git: gitRunner(),
+			site,
+			token: "github_pat_11AAAA0000000000000000_notarealtoken",
+			retry: { backoffMs: [], sleep: async () => {} },
+			home: path.dirname(path.dirname(files.dir)),
+			id: record.id,
+			delivery: githubDelivery,
+		});
+		await expect(deliver).rejects.toThrow(/needs_you: token_leak; only a delivered run/);
+		expect(calls).toEqual([]);
 	});
 });
 

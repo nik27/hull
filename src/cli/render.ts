@@ -1,6 +1,6 @@
 import type { Finding } from "../kernel/review.ts";
 import type { CommandFailed, RunEvent, RunRecord } from "../kernel/store.ts";
-import { safeText } from "../kernel/text.ts";
+import { byteLength, safeText } from "../kernel/text.ts";
 
 /** From the end of a command's output. */
 const TAIL_LINES = 40;
@@ -82,12 +82,24 @@ export function renderRun(record: RunRecord): string {
 	const lines = [`run       ${record.id}`, `outcome   ${status(record)}`];
 	if (record.detail !== undefined) lines.push(...block(record.detail));
 	lines.push("task", ...block(record.task));
+	if (record.context !== undefined) {
+		lines.push(`context   ${byteLength(record.context)} bytes, quoted to the agent`);
+	}
+	if (record.pipeline !== undefined) lines.push(`pipeline  ${oneLine(record.pipeline)}`);
 	const base = record.base === undefined ? "" : ` (${record.base.slice(0, 12)})`;
 	lines.push(`repo      ${oneLine(record.repo)} at ${oneLine(record.ref)}${base}`);
 	const effort = record.effort === undefined ? "" : ` (${oneLine(record.effort)})`;
 	lines.push(`model     ${oneLine(record.model)}${effort}`);
 	const branch = branchText(record);
 	if (branch !== undefined) lines.push(`branch    ${branch}`);
+	const pr = record.delivery;
+	if (pr?.url !== undefined) {
+		lines.push(`pr        ${oneLine(pr.url)}${pr.draft ? " (draft)" : ""}`);
+	}
+	if (pr?.error !== undefined) {
+		const label = pr.url === undefined ? "pr        " : "          ";
+		lines.push(`${label}failed; hull deliver ${record.id} tries again`, ...block(pr.error));
+	}
 	let spend =
 		record.auth === "subscription"
 			? "spend     subscription, not metered"

@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AgentRun, runAgent } from "./agent.ts";
 import { BranchMoved, moveBranch, writeBranch } from "./branch.ts";
-import { brief, type RepoInstruction, reviewBrief } from "./brief.ts";
+import { type BriefInput, brief, type RepoInstruction, reviewBrief } from "./brief.ts";
 import { type CheckOptions, type CommandFailure, verify } from "./checks.ts";
 import {
 	AGENT_TOOLS,
@@ -33,7 +33,7 @@ import type { Report } from "./report.ts";
 import { changedPaths, makeResult, patchOf } from "./result.ts";
 import { readReview, weigh } from "./review.ts";
 import { removeTree, type Snapshot } from "./snapshot.ts";
-import type { CommandFailed, RunFiles, Tokens } from "./store.ts";
+import type { CommandFailed, RunFiles, RunRecord, Tokens } from "./store.ts";
 import { headBytes } from "./text.ts";
 
 /** Calls a run may make, the reviewer and its fix round included. */
@@ -237,6 +237,25 @@ interface Head {
 type Attempt =
 	| { readonly kind: "ran"; readonly ran: AgentRun; readonly usageLimit: boolean }
 	| { readonly kind: "end"; readonly ending: Decision };
+
+/** What one agent call is told: the record's task and context, and the call's own parts. */
+export function agentBriefInput(
+	record: Pick<RunRecord, "task" | "context">,
+	call: AgentCall,
+	instructions: readonly RepoInstruction[],
+	refused: readonly string[],
+): BriefInput {
+	return {
+		task: record.task,
+		...(record.context !== undefined && { context: record.context }),
+		...(call.instruction !== undefined && { instruction: call.instruction }),
+		instructions,
+		refused,
+		builtIn: BUILT_IN_REFUSED,
+		...(call.feedback !== undefined && { feedback: call.feedback }),
+		...(call.findings !== undefined && { findings: call.findings }),
+	};
+}
 
 /** The kernel side of `RunContext`: every guard of a result is here, none in a pipeline. */
 export function createContext(options: ContextOptions): {
@@ -493,6 +512,7 @@ export function createContext(options: ContextOptions): {
 
 	const ctx: RunContext = {
 		task: record.task,
+		...(record.context !== undefined && { context: record.context }),
 		signal: options.signal,
 		spend: ledger.spent,
 		event: (step, text) => say(step, text),
@@ -504,15 +524,7 @@ export function createContext(options: ContextOptions): {
 				...model,
 				tools: AGENT_TOOLS,
 				reserve,
-				prompt: () =>
-					brief({
-						task: record.task,
-						instructions: options.instructions,
-						refused: config.refused,
-						builtIn: BUILT_IN_REFUSED,
-						...(call.feedback !== undefined && { feedback: call.feedback }),
-						...(call.findings !== undefined && { findings: call.findings }),
-					}),
+				prompt: () => brief(agentBriefInput(record, call, options.instructions, config.refused)),
 			});
 			if (got.kind === "exhausted") {
 				const detail = `infra failures: ${got.statuses.join(", ")}`;
@@ -542,6 +554,7 @@ export function createContext(options: ContextOptions): {
 				prompt: () =>
 					reviewBrief({
 						task: record.task,
+						...(record.context !== undefined && { context: record.context }),
 						instructions: options.instructions,
 						changed: at.changed,
 						patch,
