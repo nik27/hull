@@ -1,0 +1,409 @@
+{
+	"run": {
+		"schema": "number",
+		"id": "string",
+		"state": "string",
+		"outcome": "string|null",
+		"reason": "string|null",
+		"pipeline": "string",
+		"model": "string",
+		"effort": "string|null",
+		"auth": "string",
+		"repo": "string",
+		"ref": "string",
+		"base": "string|null",
+		"startedAt": "string",
+		"endedAt": "string|null",
+		"capUsd": "number|null",
+		"spentUsd": "number|null",
+		"tokens": {
+			"$nullable": {
+				"input": "number",
+				"output": "number",
+				"cacheRead": "number",
+				"cacheWrite": "number"
+			}
+		},
+		"commit": "string|null",
+		"branch": "string|null",
+		"changedMore": "number|null",
+		"review": {
+			"$nullable": {
+				"commit": "string",
+				"findings": "number",
+				"blocking": "number"
+			}
+		},
+		"delivery": {
+			"$nullable": {
+				"to": "string",
+				"at": "string",
+				"base": "string|null",
+				"url": "string|null",
+				"number": "number|null",
+				"draft": "boolean|null",
+				"failed": "boolean"
+			}
+		},
+		"calls": [
+			{
+				"n": "number",
+				"kind": "string",
+				"attempt": "number",
+				"model": "string",
+				"effort": "string|null",
+				"startedAt": "string",
+				"endedAt": "string",
+				"ms": "number",
+				"spentUsd": "number|null",
+				"tokens": {
+					"$nullable": {
+						"input": "number",
+						"output": "number",
+						"cacheRead": "number",
+						"cacheWrite": "number"
+					}
+				},
+				"infraRetries": "number",
+				"turns": "number|null",
+				"estimatedUsd": "number|null",
+				"ended": "string",
+				"findings": "number|null",
+				"blocking": "number|null"
+			}
+		],
+		"untrusted": {
+			"task": "string",
+			"context": "string|null",
+			"detail": "string|null",
+			"report": {
+				"$nullable": {
+					"status": "string",
+					"summary": "string",
+					"assumptions": ["string"],
+					"problem": "string|null"
+				}
+			},
+			"changed": {
+				"$nullable": ["string"]
+			},
+			"failed": {
+				"$nullable": {
+					"step": "string",
+					"command": "string",
+					"code": "number",
+					"timedOut": "boolean",
+					"stdoutTail": "string",
+					"stderrTail": "string"
+				}
+			},
+			"findings": [
+				{
+					"severity": "string",
+					"title": "string",
+					"detail": "string",
+					"path": "string|null",
+					"line": "number|null"
+				}
+			],
+			"deliveryError": "string|null"
+		}
+	},
+	"show": {
+		"schema": "number",
+		"id": "string",
+		"state": "string",
+		"outcome": "string|null",
+		"reason": "string|null",
+		"pipeline": "string",
+		"model": "string",
+		"effort": "string|null",
+		"auth": "string",
+		"repo": "string",
+		"ref": "string",
+		"base": "string|null",
+		"startedAt": "string",
+		"endedAt": "string|null",
+		"capUsd": "number|null",
+		"spentUsd": "number|null",
+		"tokens": {
+			"$nullable": {
+				"input": "number",
+				"output": "number",
+				"cacheRead": "number",
+				"cacheWrite": "number"
+			}
+		},
+		"commit": "string|null",
+		"branch": "string|null",
+		"changedMore": "number|null",
+		"review": {
+			"$nullable": {
+				"commit": "string",
+				"findings": "number",
+				"blocking": "number"
+			}
+		},
+		"delivery": {
+			"$nullable": {
+				"to": "string",
+				"at": "string",
+				"base": "string|null",
+				"url": "string|null",
+				"number": "number|null",
+				"draft": "boolean|null",
+				"failed": "boolean"
+			}
+		},
+		"calls": [
+			{
+				"n": "number",
+				"kind": "string",
+				"attempt": "number",
+				"model": "string",
+				"effort": "string|null",
+				"startedAt": "string",
+				"endedAt": "string",
+				"ms": "number",
+				"spentUsd": "number|null",
+				"tokens": {
+					"$nullable": {
+						"input": "number",
+						"output": "number",
+						"cacheRead": "number",
+						"cacheWrite": "number"
+					}
+				},
+				"infraRetries": "number",
+				"turns": "number|null",
+				"estimatedUsd": "number|null",
+				"ended": "string",
+				"findings": "number|null",
+				"blocking": "number|null"
+			}
+		],
+		"untrusted": {
+			"task": "string",
+			"context": "string|null",
+			"detail": "string|null",
+			"report": {
+				"$nullable": {
+					"status": "string",
+					"summary": "string",
+					"assumptions": ["string"],
+					"problem": "string|null"
+				}
+			},
+			"changed": {
+				"$nullable": ["string"]
+			},
+			"failed": {
+				"$nullable": {
+					"step": "string",
+					"command": "string",
+					"code": "number",
+					"timedOut": "boolean",
+					"stdoutTail": "string",
+					"stderrTail": "string"
+				}
+			},
+			"findings": [
+				{
+					"severity": "string",
+					"title": "string",
+					"detail": "string",
+					"path": "string|null",
+					"line": "number|null"
+				}
+			],
+			"deliveryError": "string|null"
+		},
+		"events": [
+			{
+				"at": "string",
+				"step": "string",
+				"call": "number|null",
+				"untrusted": {
+					"text": "string"
+				}
+			}
+		]
+	},
+	"lines": {
+		"started": {
+			"schema": "number",
+			"type": "string",
+			"id": "string",
+			"startedAt": "string",
+			"capUsd": "number|null",
+			"model": "string",
+			"effort": "string|null",
+			"auth": "string",
+			"pipeline": "string"
+		},
+		"event": {
+			"schema": "number",
+			"type": "string",
+			"at": "string",
+			"step": "string",
+			"call": "number|null",
+			"untrusted": {
+				"text": "string"
+			}
+		},
+		"call": {
+			"schema": "number",
+			"type": "string",
+			"call": {
+				"n": "number",
+				"kind": "string",
+				"attempt": "number",
+				"model": "string",
+				"effort": "string|null",
+				"startedAt": "string",
+				"endedAt": "string",
+				"ms": "number",
+				"spentUsd": "number|null",
+				"tokens": {
+					"$nullable": {
+						"input": "number",
+						"output": "number",
+						"cacheRead": "number",
+						"cacheWrite": "number"
+					}
+				},
+				"infraRetries": "number",
+				"turns": "number|null",
+				"estimatedUsd": "number|null",
+				"ended": "string",
+				"findings": "number|null",
+				"blocking": "number|null"
+			}
+		},
+		"spend": {
+			"schema": "number",
+			"type": "string",
+			"spentUsd": "number",
+			"tokens": {
+				"input": "number",
+				"output": "number",
+				"cacheRead": "number",
+				"cacheWrite": "number"
+			}
+		},
+		"end": {
+			"schema": "number",
+			"type": "string",
+			"run": {
+				"schema": "number",
+				"id": "string",
+				"state": "string",
+				"outcome": "string|null",
+				"reason": "string|null",
+				"pipeline": "string",
+				"model": "string",
+				"effort": "string|null",
+				"auth": "string",
+				"repo": "string",
+				"ref": "string",
+				"base": "string|null",
+				"startedAt": "string",
+				"endedAt": "string|null",
+				"capUsd": "number|null",
+				"spentUsd": "number|null",
+				"tokens": {
+					"$nullable": {
+						"input": "number",
+						"output": "number",
+						"cacheRead": "number",
+						"cacheWrite": "number"
+					}
+				},
+				"commit": "string|null",
+				"branch": "string|null",
+				"changedMore": "number|null",
+				"review": {
+					"$nullable": {
+						"commit": "string",
+						"findings": "number",
+						"blocking": "number"
+					}
+				},
+				"delivery": {
+					"$nullable": {
+						"to": "string",
+						"at": "string",
+						"base": "string|null",
+						"url": "string|null",
+						"number": "number|null",
+						"draft": "boolean|null",
+						"failed": "boolean"
+					}
+				},
+				"calls": [
+					{
+						"n": "number",
+						"kind": "string",
+						"attempt": "number",
+						"model": "string",
+						"effort": "string|null",
+						"startedAt": "string",
+						"endedAt": "string",
+						"ms": "number",
+						"spentUsd": "number|null",
+						"tokens": {
+							"$nullable": {
+								"input": "number",
+								"output": "number",
+								"cacheRead": "number",
+								"cacheWrite": "number"
+							}
+						},
+						"infraRetries": "number",
+						"turns": "number|null",
+						"estimatedUsd": "number|null",
+						"ended": "string",
+						"findings": "number|null",
+						"blocking": "number|null"
+					}
+				],
+				"untrusted": {
+					"task": "string",
+					"context": "string|null",
+					"detail": "string|null",
+					"report": {
+						"$nullable": {
+							"status": "string",
+							"summary": "string",
+							"assumptions": ["string"],
+							"problem": "string|null"
+						}
+					},
+					"changed": {
+						"$nullable": ["string"]
+					},
+					"failed": {
+						"$nullable": {
+							"step": "string",
+							"command": "string",
+							"code": "number",
+							"timedOut": "boolean",
+							"stdoutTail": "string",
+							"stderrTail": "string"
+						}
+					},
+					"findings": [
+						{
+							"severity": "string",
+							"title": "string",
+							"detail": "string",
+							"path": "string|null",
+							"line": "number|null"
+						}
+					],
+					"deliveryError": "string|null"
+				}
+			}
+		}
+	}
+}

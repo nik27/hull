@@ -20,6 +20,7 @@ import {
 	type TaskOptions,
 } from "../kernel/run.ts";
 import {
+	type CallRecord,
 	createRun,
 	hullHome,
 	listRuns,
@@ -29,8 +30,10 @@ import {
 	readRecord,
 	settled,
 	sweepScratch,
+	type Tokens,
 } from "../kernel/store.ts";
 import { deliveries, pipelines } from "../modules/index.ts";
+import { jsonStream, runJson, showJson } from "./json.ts";
 import {
 	branchText,
 	dollars,
@@ -44,10 +47,10 @@ import {
 export const USAGE = `usage:
   hull run "<task>" [--repo <path>] [--ref <ref>] [--model <id>] [--effort <level>]
            [--auth api-key|subscription] [--pipeline <name>] [--context <file>]
-           [--deliver branch|github] [--base <branch>]
+           [--deliver branch|github] [--base <branch>] [--json]
   hull deliver <id> [--base <branch>]
-  hull ls
-  hull show <id> [--follow]
+  hull ls [--json]
+  hull show <id> [--follow] [--json]
   hull stop <id>
   hull doctor
 `;
@@ -114,7 +117,10 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 		base: { type: "string" },
 		pipeline: { type: "string", default: DEFAULT_PIPELINE },
 		context: { type: "string" },
+		json: { type: "boolean", default: false },
 	});
+	// With --json, stdout carries the stream only; everything for a person goes to stderr.
+	const say = values.json ? deps.err : deps.out;
 	const task = one(positionals, "task, in quotes");
 	const pipeline = pipelineNamed(values.pipeline);
 	const delivery = deliveryNamed(values.deliver);
@@ -206,15 +212,18 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 	const { id } = files.record();
 	if (subscription) {
 		const wall = RUN_WALL_MS / 60_000;
-		deps.out(
+		say(
 			`run ${id} · subscription · no dollar cap; wall ${wall} min, ${MAX_TURNS} turns per call\n`,
 		);
 		deps.err(
 			"warning: the tunnel cannot see inside TLS, so the agent can call the API itself with your token (any endpoint, server-side tools included). Use it only on code and tasks you trust.\n",
 		);
 	} else {
-		deps.out(`run ${id} · cap ${dollars(SPEND_CAP_USD * 1_000_000)}\n`);
+		say(`run ${id} · cap ${dollars(SPEND_CAP_USD * 1_000_000)}\n`);
 	}
+
+	const stream = values.json ? jsonStream(deps.out, files.record()) : undefined;
+	stream?.started();
 
 	const controller = new AbortController();
 	let first: number | undefined;
@@ -247,30 +256,42 @@ async function run(args: readonly string[], deps: CliDeps): Promise<number> {
 			user: deps.user,
 			pipeline,
 			signal: controller.signal,
-			onEvent: (event) => deps.out(renderEvent(event)),
+			onEvent: (event) => {
+				stream?.event(event);
+				say(renderEvent(event));
+			},
+			...(stream !== undefined && {
+				onCall: (call: CallRecord) => stream.call(call),
+				onSpend: (spent: number, tokens: Tokens) => stream.spend(spent, tokens),
+			}),
 		});
 	} finally {
 		unlisten();
 	}
-	deps.out(`\n${status(record)}`);
-	if (record.detail !== undefined) deps.out(`: ${oneLine(record.detail).slice(0, 200)}`);
-	deps.out(
+	say(`\n${status(record)}`);
+	if (record.detail !== undefined) say(`: ${oneLine(record.detail).slice(0, 200)}`);
+	say(
 		record.auth === "subscription"
 			? "\nsubscription, not metered"
 			: `\nspent ${dollars(record.spent)}`,
 	);
 	const branch = branchText(record);
-	if (branch !== undefined) deps.out(` · branch ${branch}`);
-	deps.out(`\nhull show ${id}\n`);
-	if (access === undefined || record.outcome !== "delivered") return exitCode(record.outcome);
-	const secrets = secret === undefined ? [] : [secret];
-	return pullRequest(deps, {
-		...access,
-		id,
-		delivery,
-		secrets,
-		...(base !== undefined && { base }),
-	});
+	if (branch !== undefined) say(` · branch ${branch}`);
+	say(`\nhull show ${id}\n`);
+	let code = exitCode(record.outcome);
+	if (access !== undefined && record.outcome === "delivered") {
+		const secrets = secret === undefined ? [] : [secret];
+		code = await pullRequest(deps, say, {
+			...access,
+			id,
+			delivery,
+			secrets,
+			...(base !== undefined && { base }),
+		});
+	}
+	// Last, after the pull request, so it carries the delivery.
+	stream?.end(readRecord(hullHome(deps.env), id) ?? record);
+	return code;
 }
 
 function pipelineNamed(name: string): Pipeline {
@@ -336,6 +357,7 @@ function githubAccess(deps: CliDeps, git: Git = gitRunner()): GitHubAccess | und
 /** Exit 0 with the PR, 2 when it failed: the run stays delivered and `hull deliver` tries again. */
 async function pullRequest(
 	deps: CliDeps,
+	say: (text: string) => void,
 	options: GitHubAccess & {
 		readonly id: string;
 		readonly delivery: Delivery;
@@ -355,7 +377,7 @@ async function pullRequest(
 	const pr =
 		delivery?.url === undefined ? "" : `${delivery.url}${delivery.draft ? " (draft)" : ""}`;
 	if (delivery?.error === undefined && pr !== "") {
-		deps.out(`pull request ${pr}\n`);
+		say(`pull request ${pr}\n`);
 		return 0;
 	}
 	const before = pr === "" ? "" : `the pull request from before: ${pr}\n`;
@@ -376,7 +398,7 @@ async function deliver(args: readonly string[], deps: CliDeps): Promise<number> 
 	const token = deps.env.CLAUDE_CODE_OAUTH_TOKEN?.trim() ?? "";
 	const secrets = token.length >= 16 ? [secretMatcher(token)] : [];
 	const base = values.base;
-	return pullRequest(deps, {
+	return pullRequest(deps, deps.out, {
 		...access,
 		id,
 		delivery,
@@ -401,10 +423,10 @@ function createNew(
 }
 
 function ls(args: readonly string[], deps: CliDeps): number {
-	const { positionals } = parse(args, {});
+	const { values, positionals } = parse(args, { json: { type: "boolean", default: false } });
 	if (positionals.length > 0) throw new UsageError("ls takes no arguments");
 	const records = listRuns(hullHome(deps.env)).map((record) => settled(record, deps.startOf));
-	deps.out(renderList(records));
+	deps.out(values.json ? `${JSON.stringify(records.map(runJson))}\n` : renderList(records));
 	return 0;
 }
 
@@ -415,10 +437,19 @@ function found(deps: CliDeps, id: string): RunRecord | undefined {
 }
 
 async function show(args: readonly string[], deps: CliDeps): Promise<number> {
-	const { values, positionals } = parse(args, { follow: { type: "boolean", default: false } });
+	const { values, positionals } = parse(args, {
+		follow: { type: "boolean", default: false },
+		json: { type: "boolean", default: false },
+	});
 	const id = one(positionals, "run id");
 	let record = found(deps, id);
 	if (record === undefined) return 1;
+	if (values.json) {
+		if (values.follow) return follow(deps, record);
+		const { events } = readEvents(hullHome(deps.env), id, 0);
+		deps.out(`${JSON.stringify(showJson(record, events))}\n`);
+		return 0;
+	}
 	if (values.follow) {
 		const home = hullHome(deps.env);
 		for (let offset = 0; ; ) {
@@ -435,6 +466,37 @@ async function show(args: readonly string[], deps: CliDeps): Promise<number> {
 		deps.out("\n");
 	}
 	deps.out(renderRun(record));
+	return 0;
+}
+
+/** The stream `run --json` prints, read from the store; joined mid-run, it replays what passed. */
+async function follow(deps: CliDeps, start: RunRecord): Promise<number> {
+	const home = hullHome(deps.env);
+	const stream = jsonStream(deps.out, start);
+	stream.started();
+	let record = start;
+	let calls = 0;
+	for (let offset = 0; ; ) {
+		const read = readEvents(home, record.id, offset);
+		offset = read.next;
+		const recorded = Array.isArray(record.calls) ? record.calls : [];
+		const ended = recorded.slice(calls);
+		calls = Math.max(calls, recorded.length);
+		// In the order they happened, as `run --json` prints them.
+		const lines = [
+			...read.events.map((event) => ({ at: event.at, write: () => stream.event(event) })),
+			...ended.map((call) => ({ at: call.endedAt, write: () => stream.call(call) })),
+		].sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+		for (const line of lines) line.write();
+		stream.spend(record.spent, record.tokens);
+		if (record.state === "ended") break;
+		await deps.sleep(POLL_MS);
+		// Once ended, read events once more for the last ones.
+		const again = found(deps, record.id);
+		if (again === undefined) return 1;
+		record = again;
+	}
+	stream.end(record);
 	return 0;
 }
 

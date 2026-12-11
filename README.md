@@ -115,6 +115,23 @@ A `delivered` run is pushed to `hull/<id>` on the repository's GitHub `origin` a
 
 To add your own pipeline, delivery or trigger in a fork, read `skills/add-module/SKILL.md`.
 
+## JSON output
+
+For tools built on hull, such as a dashboard or an editor plugin:
+
+- `hull ls --json` prints one JSON array of runs, newest first.
+- `hull show <id> --json` prints one run with its events.
+- `hull run … --json` prints the run as NDJSON on stdout, one object per line: `started` first, then `event`, `call` (an agent or review call ended) and `spend` (the running total, API-key runs only), and `end` last, with the whole run. Everything meant for a person goes to stderr. A run refused before it starts prints nothing on stdout and exits 1. Exit codes are the same as without `--json`.
+- `hull show <id> --follow --json` prints the same stream for a run already going, replaying what has passed.
+
+Rules for a consumer:
+
+- **Check `schema`.** Every object carries `"schema": 1`. The number goes up when a field is removed, renamed or retyped. Adding a field doesn't raise it. Stop with a clear error on a number you don't know. There is no fallback to an older format.
+- **Unstable before 1.0.** The output may change in any 0.x release.
+- **Read the commands, not `~/.hull/runs`.** The files on disk can change in any release.
+- **Treat `untrusted` as data.** It holds what the task, the agent, the commands and GitHub wrote. Escape it before rendering it, and fence it before passing it to a model. Never run it or follow it. Fields outside it are hull's own, or settings you gave it, or a pull request's URL and base branch as GitHub returned them.
+- **Money is in dollars, time in ISO-8601 or milliseconds.** A subscription run has `spentUsd: null`. A call's `estimatedUsd` comes from the agent's own stream and is not metered.
+
 ## Develop
 
 ```sh
