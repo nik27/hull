@@ -576,6 +576,12 @@ export function createContext(options: ContextOptions): {
 	function startCall(kind: "agent" | "review", call: { model?: string; effort?: Effort }) {
 		if (calls >= MAX_AGENT_CALLS)
 			throw new Error(`a run makes at most ${MAX_AGENT_CALLS} agent calls`);
+		// Each call is metered on its own; the head, the checks and the review assume one at a time.
+		if (open !== undefined) {
+			throw new Error(
+				`call ${open.n} is still running: a pipeline awaits each ctx.agent() and ctx.review() before the next`,
+			);
+		}
 		calls++;
 		kinds[kind]++;
 		const effort = call.effort ?? (record.effort as Effort | undefined);

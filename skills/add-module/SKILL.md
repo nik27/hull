@@ -20,6 +20,7 @@ What a run does between setup and the end: which agent calls, checks and reviews
   - `ctx.check()`: the repository's verify commands on the head. `passed` or not, with the failure.
   - `ctx.review(call?)`: a read-only reviewer on a head that passed the last check.
   - `ctx.task`, `ctx.context` (from `--context`, may be absent), `ctx.signal`, `ctx.spend()`, `ctx.event(step, text)`.
+  - Await each `ctx.agent()` and `ctx.review()` before the next: the kernel meters one call at a time and refuses a call started while another runs.
 - **Ending:** return a `Decision` (`src/kernel/outcome.ts`). When any call returns `kind: "ended"`, return its `ending` at once: the kernel has ended the run. Return `{ outcome: "delivered" }` only after a `check()` passed on the head with a `done` report; the kernel's `settle` turns any other `delivered` into `needs_you`, so claiming it early gains nothing.
 - **Steps:** a step is a function `(ctx, input) => Promise<output>` (`Step` in `src/kernel/pipeline.ts`) that a pipeline calls; keep one in the pipeline's file until a second pipeline needs it.
 - **Test:** `test/unit/<name>.test.ts`. Play the kernel with `fakeContext` from `test/unit/support/context.ts`: give it the agent results, check results and reviews in order, run the pipeline, and assert the `Decision` and the `calls` it made (instruction included). `test/unit/pipeline.test.ts` tests the default pipeline this way. Cover each way the pipeline can end.

@@ -232,6 +232,20 @@ describe("call records", () => {
 		expectSums(files);
 	});
 
+	it("refuses a call started while another runs, and meters the first as before", async () => {
+		const { ctx, files } = context({ steps: [{ requests: [100_000] }] });
+		const [first, second] = await Promise.allSettled([ctx.agent(), ctx.agent()]);
+		expect(first.status).toBe("fulfilled");
+		expect(second).toEqual({
+			status: "rejected",
+			reason: new Error(
+				"call 1 is still running: a pipeline awaits each ctx.agent() and ctx.review() before the next",
+			),
+		});
+		expect(files.record().calls).toEqual([expect.objectContaining({ n: 1, spent: 100_000 })]);
+		expectSums(files);
+	});
+
 	it("records a call that threw for another reason as an error", async () => {
 		const { ctx, files } = context({ steps: [] });
 		await expect(ctx.agent()).rejects.toThrow("no step left");

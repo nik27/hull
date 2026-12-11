@@ -50,7 +50,7 @@ Each line ends with `\n`. Hull escapes U+2028 and U+2029 inside strings, so a re
 
 Take a run's totals and outcome from `end`: `spend` lines are progress, and a run that spent nothing has none. Through a pipe, `hull run`'s own exit code is lost unless the shell sets `pipefail`, so `end` is how a tool learns how the run ended. Your tool's exit codes are its own; `examples/follow.ts` uses `0` for an ended run, `1` for a stream without `end` and `3` for a line it can't read.
 
-A stream that closes without `end` means hull was killed or the pipe broke: treat the run's state as unknown, and ask `hull show <id> --json`. Joining a run part-way with `hull show <id> --follow --json` replays what has passed, then follows; it gives the same `started` and `end` as a stream watched from the start.
+A stream that closes without `end` means hull was killed or the pipe broke: treat the run's state as unknown, and ask `hull show <id> --json`. Joining a run part-way with `hull show <id> --follow --json` replays what has passed, then follows; it gives the same `started` and `end` as a stream watched from the start. Because it polls hull's records, a `call` line can come one poll late, after events that happened later, so take a call's place in the run from its `n`, `startedAt` and `endedAt`, not from where its line falls.
 
 Money is in dollars and time in ISO-8601 or milliseconds. `spentUsd` is the proxy's metering. Only a subscription run has `capUsd` and `spentUsd` set to `null`; a call's `estimatedUsd` comes from the agent's own stream, so it is an estimate the agent could have made up. Never add it to a metered amount.
 
