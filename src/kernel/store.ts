@@ -71,6 +71,41 @@ export interface Tokens {
 	readonly cacheWrite: number;
 }
 
+/** How an agent or review call came out. */
+export type CallEnded =
+	| "commit"
+	| "unchanged"
+	| "findings"
+	| "none"
+	| "ended"
+	| "stopped"
+	| "error";
+
+/** One `ctx.agent()` or `ctx.review()`, as the kernel metered it. */
+export interface CallRecord {
+	/** 1-based over the run. */
+	readonly n: number;
+	readonly kind: "agent" | "review";
+	/** 1-based among calls of its kind. */
+	readonly attempt: number;
+	readonly model: string;
+	readonly effort?: string;
+	readonly startedAt: string;
+	readonly endedAt: string;
+	/** Micro-dollars over every proxy the call started, as the proxy metered it. */
+	readonly spent: number;
+	readonly tokens: Tokens;
+	/** Times the call ran again after an API or peer failure. */
+	readonly infraRetries: number;
+	/** From the agent's stream: untrusted numbers, never summed into `spent`. */
+	readonly turns?: number;
+	readonly estimatedUsd?: number;
+	readonly ended: CallEnded;
+	/** A review's, when it read one. */
+	readonly findings?: number;
+	readonly blocking?: number;
+}
+
 /** `run.json`. Written only by the run's own process. Holds no key or token. */
 export interface RunRecord {
 	readonly id: RunId;
@@ -100,6 +135,8 @@ export interface RunRecord {
 	/** In micro-dollars, as the proxy metered it. */
 	readonly spent: number;
 	readonly tokens?: Tokens;
+	/** Each finished agent and review call; their `spent` sums to the run's. Absent before 0.4. */
+	readonly calls?: readonly CallRecord[];
 	readonly commit?: string;
 	readonly branch?: string;
 	/** Untrusted. */
@@ -131,6 +168,8 @@ export interface RunEvent {
 	readonly at: string;
 	readonly step: string;
 	readonly text: string;
+	/** The agent or review call it happened in. */
+	readonly call?: number;
 }
 
 export const RUN_FILE = "run.json";
@@ -184,7 +223,7 @@ export interface RunFiles {
 	readonly record: () => RunRecord;
 	/** Strings that hold the secret are redacted. */
 	update(change: Partial<RunRecord>): RunRecord;
-	event(step: string, text: string, at?: Date): RunEvent;
+	event(step: string, text: string, at?: Date, call?: number): RunEvent;
 	/** `value` with the secret redacted from every string. */
 	clean<T>(value: T): T;
 	/** Whether the secret was ever redacted. */
@@ -228,8 +267,13 @@ export function createRun(home: string, record: RunRecord, secret?: SecretMatche
 		clean,
 		leaked: () => leaked,
 		...(secret !== undefined && { secret }),
-		event(step, text, at = new Date()) {
-			const event = { at: at.toISOString(), step: clean(step), text: clean(text) };
+		event(step, text, at = new Date(), call) {
+			const event: RunEvent = {
+				at: at.toISOString(),
+				step: clean(step),
+				text: clean(text),
+				...(call !== undefined && { call }),
+			};
 			appendFileSync(path.join(dir, EVENTS_FILE), `${JSON.stringify(event)}\n`);
 			return event;
 		},

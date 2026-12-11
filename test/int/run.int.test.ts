@@ -285,6 +285,15 @@ describe("runTask", () => {
 			"review",
 			"end",
 		]);
+		// One entry per call, in order; their spend is the run's (unmetered here).
+		expect(
+			record.calls?.map(({ n, kind, attempt, ended }) => ({ n, kind, attempt, ended })),
+		).toEqual([
+			{ n: 1, kind: "agent", attempt: 1, ended: "commit" },
+			{ n: 2, kind: "agent", attempt: 2, ended: "commit" },
+			{ n: 3, kind: "review", attempt: 1, ended: "findings" },
+		]);
+		expect(record.calls?.reduce((total, call) => total + call.spent, 0)).toBe(record.spent);
 		leftNothing(record, files.dir);
 	});
 
@@ -298,6 +307,9 @@ describe("runTask", () => {
 			reason: "agent_failed",
 			detail: "infra failures: API 529, API 529, API 529",
 		});
+		expect(record.calls).toEqual([
+			expect.objectContaining({ n: 1, kind: "agent", infraRetries: 2, ended: "ended" }),
+		]);
 		expect(record.branch).toBeUndefined();
 		expect(steps.filter((step) => step === "infra")).toHaveLength(2);
 		leftNothing(record, files.dir);

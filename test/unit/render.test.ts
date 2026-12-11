@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderEvent, renderList, renderRun } from "../../src/cli/render.ts";
-import type { RunRecord } from "../../src/kernel/store.ts";
+import type { CallRecord, RunRecord } from "../../src/kernel/store.ts";
 import { safeText } from "../../src/kernel/text.ts";
 import { record } from "./support/record.ts";
 
@@ -112,6 +112,51 @@ describe("renderRun", () => {
 		expect(text).not.toContain("é issue");
 		expect(text).not.toMatch(UNSAFE);
 		expect(renderRun(ended)).not.toMatch(/^(pipeline|context) /m);
+	});
+
+	it("shows one line per call, and nothing for a record from before calls were kept", () => {
+		const tokens = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
+		const at = "2026-12-08T10:00:00.000Z";
+		const calls: CallRecord[] = [
+			{
+				n: 1,
+				kind: "agent",
+				attempt: 1,
+				model: "claude-sonnet-5-5",
+				effort: "high",
+				startedAt: at,
+				endedAt: "2026-12-08T10:01:31.200Z",
+				spent: 240_000,
+				tokens,
+				infraRetries: 2,
+				turns: 31,
+				ended: "commit",
+			},
+			{
+				n: 2,
+				kind: "review",
+				attempt: 1,
+				model: `m${HOSTILE}`,
+				startedAt: at,
+				endedAt: "2026-12-08T10:00:13.000Z",
+				spent: 30_000,
+				tokens,
+				infraRetries: 0,
+				ended: "findings",
+				findings: 3,
+				blocking: 1,
+			},
+		];
+		const text = renderRun({ ...ended, calls });
+		expect(text).toContain(
+			"\ncalls\n   1  agent 1 · claude-sonnet-5-5 (high) · 1m 31s · $0.24 · 31 turns · commit · 2 infra retries\n",
+		);
+		expect(text).toContain("   2  review 1 · mabcdef31mg · 13s · $0.03 · 3 findings, 1 blocking\n");
+		expect(text).not.toMatch(UNSAFE);
+		expect(renderRun({ ...ended, auth: "subscription", calls })).toContain(
+			"1m 31s · not metered ·",
+		);
+		expect(renderRun(ended)).not.toContain("\ncalls\n");
 	});
 
 	it("marks only a delivered branch as verified", () => {
