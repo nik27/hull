@@ -121,12 +121,36 @@ const RUN = {
 	},
 } as const;
 
+const GROUP = {
+	runs: "number",
+	subscription: "number",
+	outcomes: { delivered: "number", needs_you: "number", failed: "number", stopped: "number" },
+	deliveredShare: "number|null",
+	reasons: [{ outcome: "string", reason: "string", runs: "number" }],
+	cost: { runs: "number", totalUsd: "number", medianUsd: "number|null", p90Usd: "number|null" },
+	tokens: { $nullable: TOKENS },
+	duration: { runs: "number", medianMs: "number|null", p90Ms: "number|null" },
+	calls: { runs: "number", perRun: "number|null" },
+	review: { calls: "number", blocked: "number", blockedShare: "number|null" },
+} as const;
+
+const STATS = {
+	schema: "number",
+	since: "string|null",
+	running: "number",
+	unreadable: "number",
+	all: GROUP,
+	pipelines: [{ name: "string", ...GROUP }],
+	models: [{ name: "string", ...GROUP }],
+} as const;
+
 const line = (type: Record<string, Shape>) => ({ schema: "number", type: "string", ...type });
 
 /** The contract, as `test/unit/schema/<SCHEMA>.json` freezes it. */
 export const FIELDS = {
 	run: RUN,
 	show: { ...RUN, events: [EVENT] },
+	stats: STATS,
 	lines: {
 		started: line({
 			id: "string",
@@ -284,6 +308,8 @@ const eventObject = (event: RunEvent) => ({
 
 /** One run, as `ls --json` lists it and `end` carries it. */
 export const runJson = (record: RunRecord) => cleaned(runObject(record));
+
+export type RunJson = ReturnType<typeof runJson>;
 
 /** `show --json`: the run and its events. */
 export const showJson = (record: RunRecord, events: readonly RunEvent[]) =>

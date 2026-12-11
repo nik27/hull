@@ -23,11 +23,11 @@ import {
 	type CallRecord,
 	createRun,
 	hullHome,
-	listRuns,
 	newRunId,
 	type RunRecord,
 	readEvents,
 	readRecord,
+	scanRuns,
 	settled,
 	sweepScratch,
 	type Tokens,
@@ -43,6 +43,7 @@ import {
 	renderRun,
 	status,
 } from "./render.ts";
+import { isDay, renderStats, runStats } from "./stats.ts";
 
 export const USAGE = `usage:
   hull run "<task>" [--repo <path>] [--ref <ref>] [--model <id>] [--effort <level>]
@@ -50,6 +51,7 @@ export const USAGE = `usage:
            [--deliver branch|github] [--base <branch>] [--json]
   hull deliver <id> [--base <branch>]
   hull ls [--json]
+  hull stats [--since <YYYY-MM-DD>] [--json]
   hull show <id> [--follow] [--json]
   hull stop <id>
   hull doctor
@@ -425,8 +427,29 @@ function createNew(
 function ls(args: readonly string[], deps: CliDeps): number {
 	const { values, positionals } = parse(args, { json: { type: "boolean", default: false } });
 	if (positionals.length > 0) throw new UsageError("ls takes no arguments");
-	const records = listRuns(hullHome(deps.env)).map((record) => settled(record, deps.startOf));
+	const scan = scanRuns(hullHome(deps.env));
+	const records = scan.records.map((record) => settled(record, deps.startOf));
 	deps.out(values.json ? `${JSON.stringify(records.map(runJson))}\n` : renderList(records));
+	if (scan.unreadable > 0) deps.err(`${unreadableText(scan.unreadable)} left out\n`);
+	return 0;
+}
+
+const unreadableText = (n: number): string => `${n} unreadable ${n === 1 ? "run" : "runs"}`;
+
+function stats(args: readonly string[], deps: CliDeps): number {
+	const { values, positionals } = parse(args, {
+		since: { type: "string" },
+		json: { type: "boolean", default: false },
+	});
+	if (positionals.length > 0) throw new UsageError("stats takes no arguments");
+	const { since } = values;
+	if (since !== undefined && !isDay(since)) {
+		throw new UsageError("--since takes a day, as YYYY-MM-DD (UTC)");
+	}
+	const scan = scanRuns(hullHome(deps.env));
+	const runs = scan.records.map((record) => runJson(settled(record, deps.startOf)));
+	const counted = runStats(runs, { since, unreadable: scan.unreadable });
+	deps.out(values.json ? `${JSON.stringify(counted)}\n` : renderStats(counted));
 	return 0;
 }
 
@@ -538,6 +561,8 @@ export async function cli(args: readonly string[], deps: CliDeps): Promise<numbe
 				return await run(rest, deps);
 			case "deliver":
 				return await deliver(rest, deps);
+			case "stats":
+				return stats(rest, deps);
 			case "ls":
 				return ls(rest, deps);
 			case "show":

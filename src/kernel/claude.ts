@@ -113,7 +113,11 @@ export function streamReader() {
 		const turns = count(e.num_turns);
 		const status = count(e.api_error_status);
 		const cost =
-			typeof e.total_cost_usd === "number" && e.total_cost_usd >= 0 ? e.total_cost_usd : undefined;
+			typeof e.total_cost_usd === "number" &&
+			Number.isFinite(e.total_cost_usd) &&
+			e.total_cost_usd >= 0
+				? e.total_cost_usd
+				: undefined;
 		report = {
 			text: typeof e.result === "string" ? e.result.slice(0, MAX_TEXT) : "",
 			...(turns !== undefined && { turns }),

@@ -75,7 +75,7 @@ Every line should say `ok`.
 
    Merge it, cherry-pick it or delete it like any branch.
 
-`hull ls` lists runs. `hull show <id> --follow` watches a running one, and `hull stop <id>` stops it (Ctrl-C does too). Runs are kept in `~/.hull/runs/`, or under `HULL_HOME` if you set it.
+`hull ls` lists runs. `hull show <id> --follow` watches a running one, and `hull stop <id>` stops it (Ctrl-C does too). `hull stats` counts what your runs did, overall, by pipeline and by model: how often they delivered, why the others ended, median and p90 cost and duration, calls per run and how often a review that produced a result blocked. `--since <YYYY-MM-DD>` counts from that day. Cost counts only API-key runs, as the proxy metered them. Runs are kept in `~/.hull/runs/`, or under `HULL_HOME` if you set it.
 
 ## Outcomes and limits
 
@@ -123,6 +123,7 @@ For tools built on hull, such as a dashboard or an editor plugin:
 - `hull show <id> --json` prints one run with its events.
 - `hull run … --json` prints the run as NDJSON on stdout, one object per line: `started` first, then `event`, `call` (an agent or review call ended) and `spend` (the running total, API-key runs only), and `end` last, with the whole run. Everything meant for a person goes to stderr. A run refused before it starts prints nothing on stdout and exits 1. Exit codes are the same as without `--json`.
 - `hull show <id> --follow --json` prints the same stream for a run already going, replaying what has passed.
+- `hull stats --json` prints one object: `all`, then `pipelines` and `models`, each with the same counts. Runs still going and records hull could not read are counted apart (`running`, `unreadable`). A share, median or average with no runs to count is `null`, not zero.
 
 Rules for a consumer:
 

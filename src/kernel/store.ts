@@ -280,16 +280,137 @@ export function createRun(home: string, record: RunRecord, secret?: SecretMatche
 	};
 }
 
+type Check = (value: unknown) => boolean;
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isNumber = (value: unknown): value is number => Number.isFinite(value);
+const isFlag = (value: unknown): boolean => typeof value === "boolean";
+const isDate = (value: unknown): boolean => isText(value) && !Number.isNaN(Date.parse(value));
+const optional =
+	(check: Check): Check =>
+	(value) =>
+		value === undefined || check(value);
+const oneOf =
+	(...allowed: readonly string[]): Check =>
+	(value) =>
+		isText(value) && allowed.includes(value);
+const listOf =
+	(check: Check): Check =>
+	(value) =>
+		Array.isArray(value) && value.every(check);
+/** An object whose every field in `checks` passes. */
+const fields =
+	(checks: Readonly<Record<string, Check>>): Check =>
+	(value) => {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+		const object = value as Readonly<Record<string, unknown>>;
+		return Object.entries(checks).every(([key, check]) => check(object[key]));
+	};
+
+const isTokens = fields({
+	input: isNumber,
+	output: isNumber,
+	cacheRead: isNumber,
+	cacheWrite: isNumber,
+});
+
+const isCall = fields({
+	n: isNumber,
+	kind: oneOf("agent", "review"),
+	attempt: isNumber,
+	model: isText,
+	effort: optional(isText),
+	startedAt: isDate,
+	endedAt: isDate,
+	spent: isNumber,
+	tokens: isTokens,
+	infraRetries: isNumber,
+	turns: optional(isNumber),
+	estimatedUsd: optional(isNumber),
+	ended: isText,
+	findings: optional(isNumber),
+	blocking: optional(isNumber),
+});
+
+/** Every field `ls`, `show`, `stats` and `--json` read, with its type. */
+const isRecord = fields({
+	id: (value) => isText(value) && isRunId(value),
+	state: oneOf("running", "ended"),
+	outcome: optional(oneOf("delivered", "needs_you", "failed", "stopped")),
+	reason: optional(isText),
+	detail: optional(isText),
+	owner: isText,
+	startedAt: isDate,
+	endedAt: optional(isDate),
+	task: isText,
+	context: optional(isText),
+	pipeline: optional(isText),
+	repo: isText,
+	ref: isText,
+	base: optional(isText),
+	model: isText,
+	effort: optional(isText),
+	auth: optional(oneOf("subscription")),
+	capUsd: isNumber,
+	spent: isNumber,
+	tokens: optional(isTokens),
+	calls: optional(listOf(isCall)),
+	commit: optional(isText),
+	branch: optional(isText),
+	report: optional(
+		fields({
+			status: isText,
+			summary: isText,
+			assumptions: listOf(isText),
+			problem: optional(isText),
+		}),
+	),
+	changed: optional(listOf(isText)),
+	changedMore: optional(isNumber),
+	failed: optional(
+		fields({
+			step: isText,
+			command: isText,
+			code: isNumber,
+			timedOut: isFlag,
+			stdoutTail: isText,
+			stderrTail: isText,
+		}),
+	),
+	review: optional(
+		fields({
+			commit: isText,
+			findings: listOf(
+				fields({
+					severity: isText,
+					title: isText,
+					detail: isText,
+					path: optional(isText),
+					line: optional(isNumber),
+				}),
+			),
+		}),
+	),
+	delivery: optional(
+		fields({
+			to: isText,
+			at: isDate,
+			base: optional(isText),
+			url: optional(isText),
+			number: optional(isNumber),
+			draft: optional(isFlag),
+			error: optional(isText),
+		}),
+	),
+});
+
+const isEvent = fields({ at: isDate, step: isText, text: isText, call: optional(isNumber) });
+
+/** A record with any field missing or of the wrong type is unreadable. */
 function parseRecord(text: string): RunRecord | undefined {
 	try {
-		const value = JSON.parse(text) as Partial<RunRecord>;
-		if (typeof value !== "object" || value === null) return undefined;
-		if (typeof value.id !== "string" || !isRunId(value.id)) return undefined;
-		if (value.state !== "running" && value.state !== "ended") return undefined;
-		const texts = [value.owner, value.startedAt, value.task, value.repo, value.ref, value.model];
-		if (texts.some((text) => typeof text !== "string")) return undefined;
-		if (!Number.isFinite(value.capUsd) || !Number.isFinite(value.spent)) return undefined;
-		return value as RunRecord;
+		const value: unknown = JSON.parse(text);
+		return isRecord(value) ? (value as RunRecord) : undefined;
 	} catch {
 		return undefined;
 	}
@@ -314,6 +435,17 @@ export function readRecord(home: string, id: string): RunRecord | undefined {
 	return parseRecord(text);
 }
 
+/** Only the owner: a record unreadable for anything else still says whose its scratch is. */
+function readOwner(home: string, id: string): string | undefined {
+	try {
+		const value: unknown = JSON.parse(readFileSync(path.join(runDir(home, id), RUN_FILE), "utf8"));
+		const owner = (value as { owner?: unknown } | null)?.owner;
+		return isText(owner) ? owner : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Changes an ended run's record; only delivery does, after the run. */
 export function updateEnded(home: string, id: string, change: Partial<RunRecord>): RunRecord {
 	const record = readRecord(home, id);
@@ -324,21 +456,22 @@ export function updateEnded(home: string, id: string, change: Partial<RunRecord>
 	return updated;
 }
 
-/** Newest first; unreadable runs left out. */
-export function listRuns(home: string): RunRecord[] {
+/** Newest first, and how many run directories held no readable record. */
+export function scanRuns(home: string): { records: RunRecord[]; unreadable: number } {
 	let names: string[];
 	try {
 		names = readdirSync(runsDir(home));
 	} catch (error) {
-		if (isMissing(error)) return [];
+		if (isMissing(error)) return { records: [], unreadable: 0 };
 		throw error;
 	}
-	return names
-		.filter(isRunId)
-		.sort()
-		.reverse()
-		.flatMap((id) => readRecord(home, id) ?? []);
+	const ids = names.filter(isRunId).sort().reverse();
+	const records = ids.flatMap((id) => readRecord(home, id) ?? []);
+	return { records, unreadable: ids.length - records.length };
 }
+
+/** Newest first; unreadable runs left out. */
+export const listRuns = (home: string): RunRecord[] => scanRuns(home).records;
 
 /**
  * Removes the scratch directory (the agent's work and home, any planted token) of each run whose
@@ -360,8 +493,8 @@ export function sweepScratch(
 		const scratch = path.join(runDir(home, id), SCRATCH_DIR);
 		try {
 			if (lstatSync(scratch, { throwIfNoEntry: false }) === undefined) return false;
-			const record = readRecord(home, id);
-			if (record === undefined || !isDead(record.owner)) return false;
+			const owner = readOwner(home, id);
+			if (owner === undefined || !isDead(owner)) return false;
 			removeTree(scratch);
 			return true;
 		} catch {
@@ -391,8 +524,8 @@ export function readEvents(
 		.split("\n")
 		.flatMap((line) => {
 			try {
-				const value = JSON.parse(line) as RunEvent;
-				return typeof value.step === "string" && typeof value.text === "string" ? [value] : [];
+				const value: unknown = JSON.parse(line);
+				return isEvent(value) ? [value as RunEvent] : [];
 			} catch {
 				return [];
 			}
