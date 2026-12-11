@@ -60,3 +60,31 @@ export function widens(current: Shape, frozen: Shape, at = "$"): string[] {
 		return kept === undefined ? [`${at}.${key}: removed`] : widens(kept, inner, `${at}.${key}`);
 	});
 }
+
+/** A field list as nested Markdown bullets; a leaf's text is printed as it is. */
+export function reference(shape: Readonly<Record<string, Shape>>, depth = 0): string[] {
+	const pad = "  ".repeat(depth);
+	return Object.entries(shape).flatMap(([key, inner]) => {
+		let shown = inner;
+		let suffix = "";
+		if (isNullable(shown)) {
+			shown = shown.$nullable;
+			suffix = " or null";
+		}
+		if (typeof shown === "string") {
+			return [`${pad}- \`${key}\`: ${shown.split("|").join(" or ")}${suffix}`];
+		}
+		if (isArray(shown)) {
+			const [item] = shown;
+			if (typeof item === "string") return [`${pad}- \`${key}\`: list of ${item}${suffix}`];
+			return [
+				`${pad}- \`${key}\`: list${suffix}, each:`,
+				...reference(item as Readonly<Record<string, Shape>>, depth + 1),
+			];
+		}
+		return [
+			`${pad}- \`${key}\`: object${suffix}:`,
+			...reference(shown as Readonly<Record<string, Shape>>, depth + 1),
+		];
+	});
+}

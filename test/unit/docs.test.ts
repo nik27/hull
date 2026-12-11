@@ -1,9 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { USAGE } from "../../src/cli/cli.ts";
+import { FIELDS, SCHEMA } from "../../src/cli/json.ts";
 import { MAX_TURNS } from "../../src/kernel/claude.ts";
 import { DEFAULT_MODEL, RUN_WALL_MS, SPEND_CAP_USD } from "../../src/kernel/run.ts";
+import { reference } from "./support/schema.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const SKILL = "skills/add-module/SKILL.md";
@@ -12,7 +14,7 @@ const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
 /** Paths in backticks under the roots a module touches; templates (`<name>`) and globs skipped. */
 function namedPaths(text: string): string[] {
 	const paths = [...text.matchAll(/`([^`\s]+)`/g)].map((match) => match[1] ?? "");
-	return paths.filter((p) => /^(src|test|skills)\//.test(p) && !/[<>*]/.test(p));
+	return paths.filter((p) => /^(src|test|skills|docs|examples)\//.test(p) && !/[<>*]/.test(p));
 }
 
 describe("module instructions", () => {
@@ -44,28 +46,90 @@ function codeLines(text: string): string[] {
 	return [...fenced, ...spans].map((line) => line.replace(/"[^"]*"/g, '""'));
 }
 
-describe("README", () => {
-	const readme = read("README.md");
-	const lines = codeLines(readme);
+/** `hull` commands and flags in code that `USAGE` does not have. */
+function unknownCommands(text: string): { commands: string[]; flags: string[]; unknown: string[] } {
+	const lines = codeLines(text);
+	const commands = lines.flatMap((line) =>
+		[...line.matchAll(/\bhull ([a-z]+)/g)].map((m) => m[1] ?? ""),
+	);
+	const ours = lines.filter((line) => /\bhull [a-z]+/.test(line) || line.startsWith("--"));
+	const flags = ours.flatMap((line) => line.match(/--[a-z][a-z-]*/g) ?? []);
+	const unknown = [
+		...commands.filter((c) => !USAGE.includes(`hull ${c}`)),
+		...flags.filter((f) => !USAGE.includes(`[${f}`) && !USAGE.includes(` ${f}`)),
+	];
+	return { commands, flags, unknown };
+}
+
+const GUIDE = "docs/integrate.md";
+const INTEGRATE = "skills/integrate/SKILL.md";
+
+describe.each(["README.md", GUIDE, INTEGRATE])("%s", (file) => {
+	const text = read(file);
 
 	it("names only paths that exist", () => {
-		const named = namedPaths(readme);
+		const named = namedPaths(text);
 		expect(named.length).toBeGreaterThan(0);
 		expect(named.filter((p) => !existsSync(path.join(ROOT, p)))).toEqual([]);
 	});
 
 	it("names only hull commands and flags the CLI has", () => {
-		const commands = lines.flatMap((line) =>
-			[...line.matchAll(/\bhull ([a-z]+)/g)].map((m) => m[1]),
-		);
+		const { commands, flags, unknown } = unknownCommands(text);
 		expect(commands.length).toBeGreaterThan(0);
-		expect(commands.filter((c) => !USAGE.includes(`hull ${c}`))).toEqual([]);
-		const ours = lines.filter((line) => /\bhull [a-z]+/.test(line) || line.startsWith("--"));
-		const flags = ours.flatMap((line) => line.match(/--[a-z][a-z-]*/g) ?? []);
 		expect(flags.length).toBeGreaterThan(0);
-		const unknown = flags.filter((f) => !USAGE.includes(`[${f}`) && !USAGE.includes(` ${f}`));
 		expect(unknown).toEqual([]);
 	});
+});
+
+describe("the integration guide", () => {
+	const START = "<!-- schema:start -->\n";
+	const END = "<!-- schema:end -->";
+
+	/** The field list, as the guide prints it; nothing in it is written by hand. */
+	function schemaReference(): string {
+		const { run, show, stats, lines } = FIELDS;
+		const section = (title: string, shape: Parameters<typeof reference>[0]) =>
+			[`#### ${title}`, "", ...reference(shape), ""].join("\n");
+		return [
+			`Generated from the field list for schema ${SCHEMA}. Every key is always present.`,
+			"",
+			section("A run (`ls --json`, and `run` in `end`)", run),
+			section("`show --json`: a run, and", { events: show.events }),
+			section("`stats --json`", stats),
+			...Object.entries(lines).map(([type, shape]) =>
+				section(
+					`Stream line \`${type}\``,
+					type === "end" ? { ...shape, run: "a run, as above" } : shape,
+				),
+			),
+		].join("\n");
+	}
+
+	it("has the schema reference the field list makes", () => {
+		const guide = read(GUIDE);
+		const from = guide.indexOf(START);
+		const to = guide.indexOf(END);
+		expect(from).toBeGreaterThan(-1);
+		expect(to).toBeGreaterThan(from);
+		const made = `${START}\n${schemaReference()}\n`;
+		const now = guide.slice(from, to);
+		if (process.env.UPDATE_FIXTURES === "1" && now !== made) {
+			writeFileSync(path.join(ROOT, GUIDE), `${guide.slice(0, from)}${made}${guide.slice(to)}`);
+			return;
+		}
+		expect(now, "the field list changed: run UPDATE_FIXTURES=1 pnpm fast").toBe(made);
+	});
+
+	it("the skill is named and points at the guide", () => {
+		const skill = read(INTEGRATE);
+		expect(skill).toMatch(/^---\nname: integrate\ndescription: .+\n---\n/);
+		expect(skill).toContain(`\`${GUIDE}\``);
+		expect(read("README.md")).toContain(`\`${GUIDE}\``);
+	});
+});
+
+describe("README", () => {
+	const readme = read("README.md");
 
 	it("states the limits the code enforces", () => {
 		expect(readme).toContain(`$${SPEND_CAP_USD} spend cap`);

@@ -33,7 +33,7 @@ import {
 	type Tokens,
 } from "../kernel/store.ts";
 import { deliveries, pipelines } from "../modules/index.ts";
-import { jsonStream, runJson, showJson } from "./json.ts";
+import { jsonLine, jsonStream, runJson, showJson } from "./json.ts";
 import {
 	branchText,
 	dollars,
@@ -429,7 +429,7 @@ function ls(args: readonly string[], deps: CliDeps): number {
 	if (positionals.length > 0) throw new UsageError("ls takes no arguments");
 	const scan = scanRuns(hullHome(deps.env));
 	const records = scan.records.map((record) => settled(record, deps.startOf));
-	deps.out(values.json ? `${JSON.stringify(records.map(runJson))}\n` : renderList(records));
+	deps.out(values.json ? jsonLine(records.map(runJson)) : renderList(records));
 	if (scan.unreadable > 0) deps.err(`${unreadableText(scan.unreadable)} left out\n`);
 	return 0;
 }
@@ -449,7 +449,7 @@ function stats(args: readonly string[], deps: CliDeps): number {
 	const scan = scanRuns(hullHome(deps.env));
 	const runs = scan.records.map((record) => runJson(settled(record, deps.startOf)));
 	const counted = runStats(runs, { since, unreadable: scan.unreadable });
-	deps.out(values.json ? `${JSON.stringify(counted)}\n` : renderStats(counted));
+	deps.out(values.json ? jsonLine(counted) : renderStats(counted));
 	return 0;
 }
 
@@ -470,7 +470,7 @@ async function show(args: readonly string[], deps: CliDeps): Promise<number> {
 	if (values.json) {
 		if (values.follow) return follow(deps, record);
 		const { events } = readEvents(hullHome(deps.env), id, 0);
-		deps.out(`${JSON.stringify(showJson(record, events))}\n`);
+		deps.out(jsonLine(showJson(record, events)));
 		return 0;
 	}
 	if (values.follow) {

@@ -115,6 +115,10 @@ A `delivered` run is pushed to `hull/<id>` on the repository's GitHub `origin` a
 
 To add your own pipeline, delivery or trigger in a fork, read `skills/add-module/SKILL.md`.
 
+## Connecting your tools
+
+To build a dashboard, a bot or a plugin on hull, read `docs/integrate.md`: which commands to use, how to check the schema, and how to handle the text an agent wrote. `skills/integrate/SKILL.md` gives an AI the same rules, and `examples/` has a run follower in TypeScript, jq and Python.
+
 ## JSON output
 
 For tools built on hull, such as a dashboard or an editor plugin:

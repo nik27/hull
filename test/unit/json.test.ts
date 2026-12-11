@@ -1,6 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { FIELDS, jsonStream, runJson, SCHEMA, type Shape, showJson } from "../../src/cli/json.ts";
+import {
+	FIELDS,
+	jsonLine,
+	jsonStream,
+	runJson,
+	SCHEMA,
+	type Shape,
+	showJson,
+} from "../../src/cli/json.ts";
 import type { CallRecord, RunEvent, RunRecord } from "../../src/kernel/store.ts";
 import { record } from "./support/record.ts";
 import { conforms, widens } from "./support/schema.ts";
@@ -215,6 +223,35 @@ describe("the run object", () => {
 		stream.spend(5, undefined);
 		expect(lines).toHaveLength(2);
 		expect(again).toEqual([{ schema: 1, type: "spend", spentUsd: 0.000005, tokens }]);
+	});
+});
+
+describe("jsonLine", () => {
+	it("escapes the line and paragraph separators a line reader would split on", () => {
+		const value = { text: "a\u2028b\u2029c\nd" };
+		const line = jsonLine(value);
+		expect(line).toBe('{"text":"a\\u2028b\\u2029c\\nd"}\n');
+		expect(line.slice(0, -1)).not.toMatch(/[\n\u2028\u2029]/);
+		expect(JSON.parse(line)).toEqual(value);
+	});
+
+	it("is how every stream line is written", () => {
+		const lines: string[] = [];
+		jsonStream((text) => lines.push(text), record()).event({
+			at: "2026-12-08T10:00:00.000Z",
+			step: "agent",
+			text: "x\u2028y",
+		});
+		expect(lines).toEqual([
+			jsonLine({
+				schema: 1,
+				type: "event",
+				at: "2026-12-08T10:00:00.000Z",
+				step: "agent",
+				call: null,
+				untrusted: { text: "x\u2028y" },
+			}),
+		]);
 	});
 });
 

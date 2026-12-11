@@ -315,6 +315,13 @@ export type RunJson = ReturnType<typeof runJson>;
 export const showJson = (record: RunRecord, events: readonly RunEvent[]) =>
 	cleaned({ ...runObject(record), events: events.map(eventObject) });
 
+/**
+ * One JSON line as `--json` prints it. U+2028 and U+2029 are escaped: JSON allows them raw, but
+ * line readers such as Node's `readline` split on them, which would cut a line in two.
+ */
+export const jsonLine = (value: unknown): string =>
+	`${JSON.stringify(value).replace(/[\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16)}`)}\n`;
+
 export type StreamLine = Record<string, unknown> & { readonly type: string };
 
 /**
@@ -325,7 +332,7 @@ export function jsonStream(write: (text: string) => void, record: RunRecord) {
 	const isMetered = metered(record);
 	let lastSpend = "";
 	const emit = (type: string, body: Record<string, unknown>) =>
-		write(`${JSON.stringify(cleaned({ schema: SCHEMA, type, ...body }))}\n`);
+		write(jsonLine(cleaned({ schema: SCHEMA, type, ...body })));
 	return {
 		started(): void {
 			const run = runObject(record);

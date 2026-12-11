@@ -15,5 +15,5 @@
 		"skipLibCheck": true,
 		"isolatedModules": true
 	},
-	"include": ["src", "test", "*.config.ts"]
+	"include": ["src", "test", "examples", "*.config.ts"]
 }
