@@ -71,6 +71,41 @@ export interface Tokens {
 	readonly cacheWrite: number;
 }
 
+/** How an agent or review call came out. */
+export type CallEnded =
+	| "commit"
+	| "unchanged"
+	| "findings"
+	| "none"
+	| "ended"
+	| "stopped"
+	| "error";
+
+/** One `ctx.agent()` or `ctx.review()`, as the kernel metered it. */
+export interface CallRecord {
+	/** 1-based over the run. */
+	readonly n: number;
+	readonly kind: "agent" | "review";
+	/** 1-based among calls of its kind. */
+	readonly attempt: number;
+	readonly model: string;
+	readonly effort?: string;
+	readonly startedAt: string;
+	readonly endedAt: string;
+	/** Micro-dollars over every proxy the call started, as the proxy metered it. */
+	readonly spent: number;
+	readonly tokens: Tokens;
+	/** Times the call ran again after an API or peer failure. */
+	readonly infraRetries: number;
+	/** From the agent's stream: untrusted numbers, never summed into `spent`. */
+	readonly turns?: number;
+	readonly estimatedUsd?: number;
+	readonly ended: CallEnded;
+	/** A review's, when it read one. */
+	readonly findings?: number;
+	readonly blocking?: number;
+}
+
 /** `run.json`. Written only by the run's own process. Holds no key or token. */
 export interface RunRecord {
 	readonly id: RunId;
@@ -100,6 +135,8 @@ export interface RunRecord {
 	/** In micro-dollars, as the proxy metered it. */
 	readonly spent: number;
 	readonly tokens?: Tokens;
+	/** Each finished agent and review call; their `spent` sums to the run's. Absent before 0.4. */
+	readonly calls?: readonly CallRecord[];
 	readonly commit?: string;
 	readonly branch?: string;
 	/** Untrusted. */
@@ -131,6 +168,8 @@ export interface RunEvent {
 	readonly at: string;
 	readonly step: string;
 	readonly text: string;
+	/** The agent or review call it happened in. */
+	readonly call?: number;
 }
 
 export const RUN_FILE = "run.json";
@@ -184,7 +223,7 @@ export interface RunFiles {
 	readonly record: () => RunRecord;
 	/** Strings that hold the secret are redacted. */
 	update(change: Partial<RunRecord>): RunRecord;
-	event(step: string, text: string, at?: Date): RunEvent;
+	event(step: string, text: string, at?: Date, call?: number): RunEvent;
 	/** `value` with the secret redacted from every string. */
 	clean<T>(value: T): T;
 	/** Whether the secret was ever redacted. */
@@ -228,24 +267,150 @@ export function createRun(home: string, record: RunRecord, secret?: SecretMatche
 		clean,
 		leaked: () => leaked,
 		...(secret !== undefined && { secret }),
-		event(step, text, at = new Date()) {
-			const event = { at: at.toISOString(), step: clean(step), text: clean(text) };
+		event(step, text, at = new Date(), call) {
+			const event: RunEvent = {
+				at: at.toISOString(),
+				step: clean(step),
+				text: clean(text),
+				...(call !== undefined && { call }),
+			};
 			appendFileSync(path.join(dir, EVENTS_FILE), `${JSON.stringify(event)}\n`);
 			return event;
 		},
 	};
 }
 
+type Check = (value: unknown) => boolean;
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isNumber = (value: unknown): value is number => Number.isFinite(value);
+const isFlag = (value: unknown): boolean => typeof value === "boolean";
+const isDate = (value: unknown): boolean => isText(value) && !Number.isNaN(Date.parse(value));
+const optional =
+	(check: Check): Check =>
+	(value) =>
+		value === undefined || check(value);
+const oneOf =
+	(...allowed: readonly string[]): Check =>
+	(value) =>
+		isText(value) && allowed.includes(value);
+const listOf =
+	(check: Check): Check =>
+	(value) =>
+		Array.isArray(value) && value.every(check);
+/** An object whose every field in `checks` passes. */
+const fields =
+	(checks: Readonly<Record<string, Check>>): Check =>
+	(value) => {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+		const object = value as Readonly<Record<string, unknown>>;
+		return Object.entries(checks).every(([key, check]) => check(object[key]));
+	};
+
+const isTokens = fields({
+	input: isNumber,
+	output: isNumber,
+	cacheRead: isNumber,
+	cacheWrite: isNumber,
+});
+
+const isCall = fields({
+	n: isNumber,
+	kind: oneOf("agent", "review"),
+	attempt: isNumber,
+	model: isText,
+	effort: optional(isText),
+	startedAt: isDate,
+	endedAt: isDate,
+	spent: isNumber,
+	tokens: isTokens,
+	infraRetries: isNumber,
+	turns: optional(isNumber),
+	estimatedUsd: optional(isNumber),
+	ended: isText,
+	findings: optional(isNumber),
+	blocking: optional(isNumber),
+});
+
+/** Every field `ls`, `show`, `stats` and `--json` read, with its type. */
+const isRecord = fields({
+	id: (value) => isText(value) && isRunId(value),
+	state: oneOf("running", "ended"),
+	outcome: optional(oneOf("delivered", "needs_you", "failed", "stopped")),
+	reason: optional(isText),
+	detail: optional(isText),
+	owner: isText,
+	startedAt: isDate,
+	endedAt: optional(isDate),
+	task: isText,
+	context: optional(isText),
+	pipeline: optional(isText),
+	repo: isText,
+	ref: isText,
+	base: optional(isText),
+	model: isText,
+	effort: optional(isText),
+	auth: optional(oneOf("subscription")),
+	capUsd: isNumber,
+	spent: isNumber,
+	tokens: optional(isTokens),
+	calls: optional(listOf(isCall)),
+	commit: optional(isText),
+	branch: optional(isText),
+	report: optional(
+		fields({
+			status: isText,
+			summary: isText,
+			assumptions: listOf(isText),
+			problem: optional(isText),
+		}),
+	),
+	changed: optional(listOf(isText)),
+	changedMore: optional(isNumber),
+	failed: optional(
+		fields({
+			step: isText,
+			command: isText,
+			code: isNumber,
+			timedOut: isFlag,
+			stdoutTail: isText,
+			stderrTail: isText,
+		}),
+	),
+	review: optional(
+		fields({
+			commit: isText,
+			findings: listOf(
+				fields({
+					severity: isText,
+					title: isText,
+					detail: isText,
+					path: optional(isText),
+					line: optional(isNumber),
+				}),
+			),
+		}),
+	),
+	delivery: optional(
+		fields({
+			to: isText,
+			at: isDate,
+			base: optional(isText),
+			url: optional(isText),
+			number: optional(isNumber),
+			draft: optional(isFlag),
+			error: optional(isText),
+		}),
+	),
+});
+
+const isEvent = fields({ at: isDate, step: isText, text: isText, call: optional(isNumber) });
+
+/** A record with any field missing or of the wrong type is unreadable. */
 function parseRecord(text: string): RunRecord | undefined {
 	try {
-		const value = JSON.parse(text) as Partial<RunRecord>;
-		if (typeof value !== "object" || value === null) return undefined;
-		if (typeof value.id !== "string" || !isRunId(value.id)) return undefined;
-		if (value.state !== "running" && value.state !== "ended") return undefined;
-		const texts = [value.owner, value.startedAt, value.task, value.repo, value.ref, value.model];
-		if (texts.some((text) => typeof text !== "string")) return undefined;
-		if (!Number.isFinite(value.capUsd) || !Number.isFinite(value.spent)) return undefined;
-		return value as RunRecord;
+		const value: unknown = JSON.parse(text);
+		return isRecord(value) ? (value as RunRecord) : undefined;
 	} catch {
 		return undefined;
 	}
@@ -270,6 +435,17 @@ export function readRecord(home: string, id: string): RunRecord | undefined {
 	return parseRecord(text);
 }
 
+/** Only the owner: a record unreadable for anything else still says whose its scratch is. */
+function readOwner(home: string, id: string): string | undefined {
+	try {
+		const value: unknown = JSON.parse(readFileSync(path.join(runDir(home, id), RUN_FILE), "utf8"));
+		const owner = (value as { owner?: unknown } | null)?.owner;
+		return isText(owner) ? owner : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Changes an ended run's record; only delivery does, after the run. */
 export function updateEnded(home: string, id: string, change: Partial<RunRecord>): RunRecord {
 	const record = readRecord(home, id);
@@ -280,21 +456,22 @@ export function updateEnded(home: string, id: string, change: Partial<RunRecord>
 	return updated;
 }
 
-/** Newest first; unreadable runs left out. */
-export function listRuns(home: string): RunRecord[] {
+/** Newest first, and how many run directories held no readable record. */
+export function scanRuns(home: string): { records: RunRecord[]; unreadable: number } {
 	let names: string[];
 	try {
 		names = readdirSync(runsDir(home));
 	} catch (error) {
-		if (isMissing(error)) return [];
+		if (isMissing(error)) return { records: [], unreadable: 0 };
 		throw error;
 	}
-	return names
-		.filter(isRunId)
-		.sort()
-		.reverse()
-		.flatMap((id) => readRecord(home, id) ?? []);
+	const ids = names.filter(isRunId).sort().reverse();
+	const records = ids.flatMap((id) => readRecord(home, id) ?? []);
+	return { records, unreadable: ids.length - records.length };
 }
+
+/** Newest first; unreadable runs left out. */
+export const listRuns = (home: string): RunRecord[] => scanRuns(home).records;
 
 /**
  * Removes the scratch directory (the agent's work and home, any planted token) of each run whose
@@ -316,8 +493,8 @@ export function sweepScratch(
 		const scratch = path.join(runDir(home, id), SCRATCH_DIR);
 		try {
 			if (lstatSync(scratch, { throwIfNoEntry: false }) === undefined) return false;
-			const record = readRecord(home, id);
-			if (record === undefined || !isDead(record.owner)) return false;
+			const owner = readOwner(home, id);
+			if (owner === undefined || !isDead(owner)) return false;
 			removeTree(scratch);
 			return true;
 		} catch {
@@ -347,8 +524,8 @@ export function readEvents(
 		.split("\n")
 		.flatMap((line) => {
 			try {
-				const value = JSON.parse(line) as RunEvent;
-				return typeof value.step === "string" && typeof value.text === "string" ? [value] : [];
+				const value: unknown = JSON.parse(line);
+				return isEvent(value) ? [value as RunEvent] : [];
 			} catch {
 				return [];
 			}

@@ -1,7 +1,11 @@
+import { EventEmitter } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, inject, it } from "vitest";
+import { cli } from "../../src/cli/cli.ts";
+import { FIELDS } from "../../src/cli/json.ts";
 import { deliverRun } from "../../src/kernel/deliver.ts";
+import { startOf } from "../../src/kernel/docker/owner.ts";
 import { gitRunner } from "../../src/kernel/git.ts";
 import { secretMatcher } from "../../src/kernel/leak.ts";
 import type { Pipeline } from "../../src/kernel/pipeline.ts";
@@ -18,6 +22,7 @@ import { githubDelivery } from "../../src/modules/github.ts";
 import { fakeSite, githubLike } from "../unit/support/github.ts";
 import { record as recordWith } from "../unit/support/record.ts";
 import { makeRepo, sh, tempDir } from "../unit/support/repo.ts";
+import { conforms } from "../unit/support/schema.ts";
 import { FAKE_KEY, host, OWNER, out, USER } from "./support/containers.ts";
 
 const dir = tempDir("hull-run-");
@@ -285,6 +290,15 @@ describe("runTask", () => {
 			"review",
 			"end",
 		]);
+		// One entry per call, in order; their spend is the run's (unmetered here).
+		expect(
+			record.calls?.map(({ n, kind, attempt, ended }) => ({ n, kind, attempt, ended })),
+		).toEqual([
+			{ n: 1, kind: "agent", attempt: 1, ended: "commit" },
+			{ n: 2, kind: "agent", attempt: 2, ended: "commit" },
+			{ n: 3, kind: "review", attempt: 1, ended: "findings" },
+		]);
+		expect(record.calls?.reduce((total, call) => total + call.spent, 0)).toBe(record.spent);
 		leftNothing(record, files.dir);
 	});
 
@@ -298,6 +312,9 @@ describe("runTask", () => {
 			reason: "agent_failed",
 			detail: "infra failures: API 529, API 529, API 529",
 		});
+		expect(record.calls).toEqual([
+			expect.objectContaining({ n: 1, kind: "agent", infraRetries: 2, ended: "ended" }),
+		]);
 		expect(record.branch).toBeUndefined();
 		expect(steps.filter((step) => step === "infra")).toHaveLength(2);
 		leftNothing(record, files.dir);
@@ -589,5 +606,62 @@ describe("runTask", () => {
 		expect(record).toMatchObject({ outcome: "stopped", branch: branchOf(record) });
 		expect(sh(source, "rev-parse", branchOf(record))).toBe(record.commit);
 		leftNothing(record, files.dir);
+	});
+});
+
+describe("hull run --json", () => {
+	it("prints only the stream on stdout, through the real kernel and its hooks", async () => {
+		const source = makeRepo(path.join(dir(), "json"), {
+			"a.txt": "a\n",
+			".hull.json": JSON.stringify({ setup: [], verify: ["test -f b.txt"] }),
+		});
+		const script = { write: { "b.txt": "b\n" }, report: '{"status":"done","summary":"made b"}' };
+		let stdout = "";
+		let stderr = "";
+		const code = await cli(["run", `FAKE:${JSON.stringify(script)}`, "--json"], {
+			env: { HULL_HOME: path.join(dir(), "json-home"), ANTHROPIC_API_KEY: FAKE_KEY },
+			cwd: source,
+			out: (text) => {
+				stdout += text;
+			},
+			err: (text) => {
+				stderr += text;
+			},
+			docker: () => host,
+			runTask: (options) =>
+				runTask({
+					...options,
+					images: { agent: inject("fakeAgentImageId"), proxy: inject("proxyImageId") },
+				}),
+			signals: new EventEmitter(),
+			startOf,
+			kill: () => {},
+			sleep: async () => {},
+			now: () => 0,
+			pid: process.pid,
+			user: USER,
+			doctor: () => 0,
+			github: {
+				api: "https://api.invalid",
+				fetch: () => Promise.reject(new Error("no network")),
+				remote: () => "https://git.invalid/x.git",
+			},
+		});
+		expect(code).toBe(0);
+		const lines = stdout
+			.trimEnd()
+			.split("\n")
+			.map((line) => JSON.parse(line) as { type: string; [key: string]: unknown });
+		expect(lines[0]?.type).toBe("started");
+		expect(lines.at(-1)).toMatchObject({ type: "end", run: { outcome: "delivered" } });
+		const calls = lines.filter((line) => line.type === "call");
+		expect(calls.map((line) => line.call)).toEqual([
+			expect.objectContaining({ n: 1, kind: "agent", ended: "commit" }),
+			expect.objectContaining({ n: 2, kind: "review" }),
+		]);
+		for (const line of lines) {
+			expect(conforms(line, FIELDS.lines[line.type as keyof typeof FIELDS.lines])).toEqual([]);
+		}
+		expect(stderr).toContain("delivered");
 	});
 });

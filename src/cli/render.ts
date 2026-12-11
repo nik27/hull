@@ -1,5 +1,5 @@
 import type { Finding } from "../kernel/review.ts";
-import type { CommandFailed, RunEvent, RunRecord } from "../kernel/store.ts";
+import type { CallRecord, CommandFailed, RunEvent, RunRecord } from "../kernel/store.ts";
 import { byteLength, safeText } from "../kernel/text.ts";
 
 /** From the end of a command's output. */
@@ -19,6 +19,34 @@ function block(text: string, last?: number): string[] {
 }
 
 export const dollars = (micro: number): string => `$${(micro / 1_000_000).toFixed(2)}`;
+
+/** E.g. `1m 31s`, or `13s`. */
+export function duration(ms: number): string {
+	const seconds = Math.max(0, Math.round(ms / 1000));
+	const minutes = Math.floor(seconds / 60);
+	return minutes > 0 ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
+}
+
+/** One agent or review call: what it was, how long, what it cost and how it ended. */
+export function callLine(call: CallRecord, metered: boolean): string {
+	const effort = call.effort === undefined ? "" : ` (${call.effort})`;
+	const parts = [
+		`${call.kind} ${call.attempt}`,
+		`${call.model}${effort}`,
+		duration(Date.parse(call.endedAt) - Date.parse(call.startedAt)),
+		metered ? dollars(call.spent) : "not metered",
+	];
+	if (call.turns !== undefined) parts.push(`${call.turns} turns`);
+	parts.push(
+		call.findings === undefined
+			? call.ended
+			: `${call.findings} findings, ${call.blocking ?? 0} blocking`,
+	);
+	if (call.infraRetries > 0) {
+		parts.push(`${call.infraRetries} infra ${call.infraRetries === 1 ? "retry" : "retries"}`);
+	}
+	return `  ${String(call.n).padStart(2)}  ${parts.map(oneLine).join(" · ")}`;
+}
 
 /** E.g. `needs_you: verify_red`, or the state of a running run. */
 export function status(record: RunRecord): string {
@@ -109,6 +137,12 @@ export function renderRun(record: RunRecord): string {
 		spend += ` · tokens in ${input}, out ${output}, cache read ${cacheRead}, cache write ${cacheWrite}`;
 	}
 	lines.push(spend);
+	if (Array.isArray(record.calls) && record.calls.length > 0) {
+		lines.push(
+			"calls",
+			...record.calls.map((call) => callLine(call, record.auth !== "subscription")),
+		);
+	}
 	if (record.report !== undefined) {
 		lines.push(`report    ${record.report.status}`);
 		if (record.report.summary !== "") lines.push(...block(record.report.summary));

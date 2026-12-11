@@ -13,6 +13,7 @@ import { ownerIsDead, startOf } from "../../src/kernel/docker/owner.ts";
 import { RUN_ID } from "../../src/kernel/docker/spec.ts";
 import { secretMatcher } from "../../src/kernel/leak.ts";
 import {
+	type CallRecord,
 	createRun,
 	EVENTS_FILE,
 	hullHome,
@@ -25,6 +26,7 @@ import {
 	readRecord,
 	runsDir,
 	SCRATCH_DIR,
+	scanRuns,
 	settled,
 	sweepScratch,
 } from "../../src/kernel/store.ts";
@@ -102,11 +104,29 @@ describe("readEvents", () => {
 		const first = readEvents(home(), record().id);
 		expect(first.events.map((e) => e.text)).toEqual(["a"]);
 		const file = path.join(files.dir, EVENTS_FILE);
-		appendFileSync(file, '{"at":"x","step":"agent","text":"b"}\n{"at":"x","st');
+		appendFileSync(
+			file,
+			'{"at":"2026-12-08T10:00:00Z","step":"agent","text":"b"}\n{"at":"2026-12-08T10:00:01Z","st',
+		);
 		const second = readEvents(home(), record().id, first.next);
 		expect(second.events.map((e) => e.text)).toEqual(["b"]);
 		appendFileSync(file, 'ep":"verify","text":"c"}\nnot json\n');
 		expect(readEvents(home(), record().id, second.next).events.map((e) => e.text)).toEqual(["c"]);
+	});
+
+	it("drops an event whose time does not parse, or whose call is not a number", () => {
+		const files = createRun(home(), record());
+		const file = path.join(files.dir, EVENTS_FILE);
+		appendFileSync(
+			file,
+			[
+				'{"at":"soon","step":"agent","text":"a"}',
+				'{"at":"2026-12-08T10:00:00Z","step":"agent","text":"b","call":"1"}',
+				'{"at":"2026-12-08T10:00:01Z","step":"agent","text":"c","call":1}',
+				"",
+			].join("\n"),
+		);
+		expect(readEvents(home(), record().id).events.map((e) => e.text)).toEqual(["c"]);
 	});
 });
 
@@ -136,6 +156,86 @@ describe("listRuns", () => {
 
 	it("is empty with no store", () => {
 		expect(listRuns(path.join(home(), "none"))).toEqual([]);
+		expect(scanRuns(path.join(home(), "none"))).toEqual({ records: [], unreadable: 0 });
+	});
+});
+
+describe("scanRuns", () => {
+	const call: CallRecord = {
+		n: 1,
+		kind: "agent",
+		attempt: 1,
+		model: "claude-sonnet-5-5",
+		startedAt: "2026-12-08T10:15:01.000Z",
+		endedAt: "2026-12-08T10:16:01.000Z",
+		spent: 1,
+		tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+		infraRetries: 0,
+		ended: "commit",
+	};
+	const { tokens: _, ...noTokens } = call;
+
+	it("reads a full record and a 0.3 one", () => {
+		createRun(home(), record({ id: "20261208-101500-0001" }));
+		createRun(
+			home(),
+			record({
+				id: "20261208-101500-0002",
+				state: "ended",
+				outcome: "needs_you",
+				reason: "review_blocking",
+				endedAt: "2026-12-08T10:20:00.000Z",
+				tokens: call.tokens,
+				calls: [call],
+				report: { status: "done", summary: "s", assumptions: ["a"] },
+				changed: ["a.ts"],
+				failed: {
+					step: "verify",
+					command: "c",
+					code: 1,
+					timedOut: false,
+					stdoutTail: "",
+					stderrTail: "",
+				},
+				review: { commit: "abc", findings: [{ severity: "blocking", title: "t", detail: "d" }] },
+				delivery: { to: "github", at: "2026-12-08T10:21:00.000Z", url: "u", draft: true },
+			}),
+		);
+		expect(scanRuns(home()).records.map((r) => r.id)).toEqual([
+			"20261208-101500-0002",
+			"20261208-101500-0001",
+		]);
+		expect(scanRuns(home()).unreadable).toBe(0);
+	});
+
+	it.each<[string, Record<string, unknown>]>([
+		["a call without tokens", { calls: [noTokens] }],
+		["a call with an unparsable date", { calls: [{ ...call, endedAt: "soon" }] }],
+		["calls that are not a list", { calls: {} }],
+		["tokens missing a count", { tokens: { input: 1 } }],
+		["an unknown outcome", { outcome: "won" }],
+		["an unparsable start", { startedAt: "today" }],
+		["a report without assumptions", { report: { status: "done", summary: "" } }],
+		["a finding without a title", { review: { commit: "c", findings: [{ severity: "x" }] } }],
+		["a delivery without a time", { delivery: { to: "github" } }],
+		["changed paths that are not text", { changed: [1] }],
+		["a failed command without a code", { failed: { step: "setup", command: "c" } }],
+	])("counts a record with %s as unreadable", (_name, bad) => {
+		const files = createRun(home(), record());
+		createRun(home(), record({ id: "20261208-101500-0001" }));
+		writeFileSync(path.join(files.dir, RUN_FILE), JSON.stringify({ ...record(), ...bad }));
+		expect(readRecord(home(), record().id)).toBeUndefined();
+		const scan = scanRuns(home());
+		expect(scan.records.map((r) => r.id)).toEqual(["20261208-101500-0001"]);
+		expect(scan.unreadable).toBe(1);
+	});
+
+	it("counts a run directory without a record, and an unparsable one", () => {
+		mkdirSync(path.join(runsDir(home()), "20261210-000000-0000"), { recursive: true });
+		mkdirSync(path.join(runsDir(home()), "20261210-000000-0001"));
+		writeFileSync(path.join(runsDir(home()), "20261210-000000-0001", RUN_FILE), "{");
+		mkdirSync(path.join(runsDir(home()), "notes"));
+		expect(scanRuns(home())).toEqual({ records: [], unreadable: 2 });
 	});
 });
 
@@ -182,6 +282,15 @@ describe("sweepScratch", () => {
 		expect(scratchOf(live)).toBe(true);
 		expect(readRecord(home(), "20261208-101500-aa01")).toMatchObject({ owner: "8.aaa" });
 		expect(readFileSync(path.join(dead, EVENTS_FILE), "utf8")).toContain("1 commands");
+	});
+
+	it("removes a dead owner's scratch even when the rest of its record is unreadable", () => {
+		const dir = plant("20261208-101500-cc01", "8.aaa");
+		const bad = { ...record({ id: "20261208-101500-cc01", owner: "8.aaa" }), calls: [{ n: 1 }] };
+		writeFileSync(path.join(dir, RUN_FILE), JSON.stringify(bad));
+		expect(readRecord(home(), "20261208-101500-cc01")).toBeUndefined();
+		expect(sweepScratch(home(), () => true)).toEqual(["20261208-101500-cc01"]);
+		expect(scratchOf(dir)).toBe(false);
 	});
 
 	it("keeps the scratch when ps fails on a live process", () => {

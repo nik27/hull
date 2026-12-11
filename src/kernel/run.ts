@@ -19,7 +19,14 @@ import type { Decision } from "./outcome.ts";
 import { type Pipeline, runPipeline } from "./pipeline.ts";
 import { ResultRefusal } from "./result.ts";
 import { removeTree } from "./snapshot.ts";
-import { type RunEvent, type RunFiles, type RunRecord, SCRATCH_DIR } from "./store.ts";
+import {
+	type CallRecord,
+	type RunEvent,
+	type RunFiles,
+	type RunRecord,
+	SCRATCH_DIR,
+	type Tokens,
+} from "./store.ts";
 import { InputRefusal, takeInput } from "./workspace.ts";
 
 export type { RunAuth };
@@ -49,6 +56,10 @@ export interface TaskOptions {
 	/** Image ids; built when not given. */
 	readonly images?: { readonly agent: string; readonly proxy: string };
 	readonly onEvent?: (event: RunEvent) => void;
+	/** Each agent or review call, once its entry is in the record. */
+	readonly onCall?: (call: CallRecord) => void;
+	/** The run's spend while calls run, and after each; api-key runs only. */
+	readonly onSpend?: (spent: number, tokens: Tokens) => void;
 }
 
 type Ending = Decision & Partial<Pick<RunRecord, "failed">>;
@@ -151,7 +162,8 @@ async function steps(
 	const { docker, git, files } = options;
 	const record = files.record();
 	const run = record.id;
-	const say = (step: string, text: string) => options.onEvent?.(files.event(step, text));
+	const say = (step: string, text: string, call?: number) =>
+		options.onEvent?.(files.event(step, text, undefined, call));
 
 	say("input", `${record.repo} at ${record.ref}`);
 	await docker.sweep();
@@ -205,6 +217,8 @@ async function steps(
 		infraBackoffMs: options.infraBackoffMs ?? INFRA_BACKOFF_MS,
 		say,
 		stopped,
+		...(options.onCall !== undefined && { onCall: options.onCall }),
+		...(options.onSpend !== undefined && { onSpend: options.onSpend }),
 	});
 	let settled: Decision | undefined;
 	try {

@@ -2,13 +2,15 @@ import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type CliDeps, cli } from "../../src/cli/cli.ts";
+import { FIELDS } from "../../src/cli/json.ts";
 import { MAX_PART } from "../../src/kernel/brief.ts";
 import type { Docker } from "../../src/kernel/docker/docker.ts";
 import type { Pipeline } from "../../src/kernel/pipeline.ts";
-import type { TaskOptions } from "../../src/kernel/run.ts";
+import { runTask, type TaskOptions } from "../../src/kernel/run.ts";
 import {
+	type CallRecord,
 	createRun,
 	listRuns,
 	type RunFiles,
@@ -19,6 +21,7 @@ import { pipelines } from "../../src/modules/index.ts";
 import { deliveredRun, fakeSite, githubLike, PR } from "./support/github.ts";
 import { record } from "./support/record.ts";
 import { sh, tempDir } from "./support/repo.ts";
+import { conforms } from "./support/schema.ts";
 
 const KEY = "sk-ant-api03-not-a-real-key";
 const home = tempDir("hull-cli-");
@@ -389,6 +392,27 @@ describe("delivery as a pull request", () => {
 		expect(out).toBe(`pull request ${PR.html_url} (draft)\n`);
 	});
 
+	it("ends the --json stream after the pull request, with its delivery", async () => {
+		const { deps: cliDeps } = github();
+		const env = { ...cliDeps.env, HULL_HOME: path.join(home(), "home2") };
+		expect(await cli(["run", "add b", "--deliver", "github", "--json"], { ...cliDeps, env })).toBe(
+			0,
+		);
+		const stream = out
+			.trimEnd()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		expect(stream.at(-1)).toMatchObject({
+			type: "end",
+			run: {
+				outcome: "delivered",
+				delivery: { to: "github", number: 7, draft: true, failed: false },
+			},
+		});
+		expect(err).toContain(`pull request ${PR.html_url} (draft)`);
+		expect(out).not.toContain("pull request ");
+	});
+
 	it("keeps the run delivered when the PR fails, exits 2 and says how to try again", async () => {
 		const { deps: cliDeps } = github((call) =>
 			call.method === "POST" ? [500, undefined] : githubLike()(call),
@@ -543,5 +567,236 @@ describe("usage", () => {
 		expect(await cli([], ends({}))).toBe(1);
 		expect(await cli(["go"], ends({}))).toBe(1);
 		expect(err).toContain('hull run "<task>"');
+	});
+});
+
+type Line = Record<string, unknown> & { type: string };
+const lines = (text: string): Line[] =>
+	text
+		.trimEnd()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+const types = (text: string) => lines(text).map((line) => line.type);
+
+const TOKENS = { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 };
+const call = (n: number, part: Partial<CallRecord> = {}): CallRecord => ({
+	n,
+	kind: "agent",
+	attempt: n,
+	model: "claude-sonnet-5-5",
+	startedAt: "2026-12-11T09:00:01.000Z",
+	endedAt: "2026-12-11T09:01:32.000Z",
+	spent: 100_000,
+	tokens: TOKENS,
+	infraRetries: 0,
+	ended: "commit",
+	...part,
+});
+
+describe("--json", () => {
+	it("lists runs as one array, newest first", async () => {
+		expect(await cli(["ls", "--json"], ends({}))).toBe(0);
+		expect(out).toBe("[]\n");
+		out = "";
+		made({ id: "20261208-101500-ab12" });
+		made({ id: "20261209-101500-ab12", owner: "456.abc" });
+		expect(await cli(["ls", "--json"], ends({}))).toBe(0);
+		const runs = JSON.parse(out) as Record<string, unknown>[];
+		expect(runs.map((run) => [run.schema, run.id, run.reason])).toEqual([
+			[1, "20261209-101500-ab12", "owner_gone"],
+			[1, "20261208-101500-ab12", null],
+		]);
+		for (const run of runs) expect(conforms(run, FIELDS.run)).toEqual([]);
+	});
+
+	it("shows a run with its events", async () => {
+		const files = made();
+		files.event("input", "repo at HEAD", new Date("2026-12-08T10:15:01Z"));
+		files.event("agent", "claude-sonnet-5-5", new Date("2026-12-08T10:15:02Z"), 1);
+		expect(await cli(["show", "20261208-101500-ab12", "--json"], ends({}))).toBe(0);
+		const shown = JSON.parse(out);
+		expect(conforms(shown, FIELDS.show)).toEqual([]);
+		expect(shown.events).toEqual([
+			{
+				at: "2026-12-08T10:15:01.000Z",
+				step: "input",
+				call: null,
+				untrusted: { text: "repo at HEAD" },
+			},
+			{
+				at: "2026-12-08T10:15:02.000Z",
+				step: "agent",
+				call: 1,
+				untrusted: { text: "claude-sonnet-5-5" },
+			},
+		]);
+	});
+
+	/** A run's life in the store, one step per poll. */
+	const life = (files: RunFiles) => [
+		() => {
+			files.event("agent", "claude-sonnet-5-5", new Date("2026-12-08T10:15:02Z"), 1);
+			files.update({ spent: 60_000, tokens: TOKENS });
+		},
+		() => {
+			const at = { startedAt: "2026-12-08T10:15:02.000Z", endedAt: "2026-12-08T10:15:02.500Z" };
+			files.update({ spent: 100_000, calls: [call(1, at)] });
+			files.event("end", "delivered", new Date("2026-12-08T10:15:03Z"));
+			files.update({ state: "ended", outcome: "delivered", endedAt: "2026-12-08T10:15:03.000Z" });
+		},
+	];
+
+	it("follows a run as the stream, the same joined from the start or mid-run", async () => {
+		const first = made({ id: "20261208-101500-ab12" });
+		first.event("input", "repo at HEAD", new Date("2026-12-08T10:15:01Z"));
+		sleeps.push(...life(first));
+		expect(await cli(["show", "20261208-101500-ab12", "--follow", "--json"], ends({}))).toBe(0);
+		const fromStart = out;
+		expect(types(fromStart)).toEqual([
+			"started",
+			"event",
+			"event",
+			"spend",
+			"call",
+			"event",
+			"spend",
+			"end",
+		]);
+		for (const line of lines(fromStart)) {
+			expect(conforms(line, FIELDS.lines[line.type as keyof typeof FIELDS.lines])).toEqual([]);
+		}
+		expect(lines(fromStart).at(-1)).toMatchObject({ run: { outcome: "delivered", spentUsd: 0.1 } });
+
+		out = "";
+		const late = made({ id: "20261208-101500-cd34" });
+		late.event("input", "repo at HEAD", new Date("2026-12-08T10:15:01Z"));
+		const [joinAfter, ...rest] = life(late);
+		joinAfter?.();
+		sleeps.push(...rest);
+		expect(await cli(["show", "20261208-101500-cd34", "--follow", "--json"], ends({}))).toBe(0);
+		expect(out.replaceAll("cd34", "ab12")).toBe(fromStart);
+	});
+
+	it("prints only the stream on stdout for run --json, from the kernel's hooks", async () => {
+		const code = await cli(
+			["run", "add a test", "--json"],
+			deps(async (options) => {
+				options.onSpend?.(60_000, TOKENS);
+				options.onSpend?.(60_000, TOKENS);
+				options.onCall?.(call(1));
+				return { outcome: "needs_you", reason: "verify_red", spent: 100_000, tokens: TOKENS };
+			}),
+		);
+		expect(code).toBe(2);
+		expect(types(out)).toEqual(["started", "event", "spend", "call", "end"]);
+		const [started, , spend, , end] = lines(out);
+		expect(started).toMatchObject({ schema: 1, capUsd: 5, auth: "api-key", pipeline: "default" });
+		expect(spend).toMatchObject({ spentUsd: 0.06, tokens: TOKENS });
+		expect(end).toMatchObject({ run: { id: started?.id, outcome: "needs_you", spentUsd: 0.1 } });
+		expect(err).toMatch(/^run \d{8}-\d{6}-[0-9a-f]{4} · cap \$5\.00\n/);
+		expect(err).toContain("setup   1 commands\n");
+		expect(err).toContain("needs_you: verify_red");
+	});
+
+	it("prints nothing on stdout for a run refused before it exists", async () => {
+		const noKey = ends({});
+		const env = { HULL_HOME: home() };
+		expect(await cli(["run", "x", "--json"], { ...noKey, env })).toBe(1);
+		expect(await cli(["run", "x", "--json", "--model", "gpt"], ends({}))).toBe(1);
+		expect(await cli(["run", "x", "--json", "--context", "/nope.md"], ends({}))).toBe(1);
+		expect(out).toBe("");
+		expect(tasks).toEqual([]);
+	});
+
+	it("starts and fails a run that finds no Docker, exiting 1", async () => {
+		const refused = async () => {
+			throw new Error("Cannot connect to the Docker daemon");
+		};
+		// Own keys, so the kernel's spread of it keeps every method.
+		const daemon = {
+			createNetwork: refused,
+			start: refused,
+			removeRun: refused,
+			sweep: refused,
+			runner: refused,
+			builder: refused,
+		} as unknown as Docker;
+		const code = await cli(
+			["run", "x", "--json"],
+			deps(async () => ({}), { docker: () => daemon, runTask }),
+		);
+		expect(code).toBe(1);
+		const seen = types(out);
+		expect([seen[0], seen.at(-1)]).toEqual(["started", "end"]);
+		expect(new Set(seen.slice(1, -1))).toEqual(new Set(["event"]));
+		expect(lines(out).at(-1)).toMatchObject({ run: { state: "ended", outcome: "failed" } });
+		expect(lines(out).at(-1)).toMatchObject({
+			run: { untrusted: { detail: expect.stringContaining("Docker daemon") } },
+		});
+	});
+
+	it("keeps the recorded stream fixture in step with run --json", async () => {
+		vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-11T09:00:00.000Z") });
+		try {
+			const review = call(2, {
+				kind: "review",
+				attempt: 1,
+				startedAt: "2026-12-11T09:01:40.000Z",
+				endedAt: "2026-12-11T09:01:53.000Z",
+				spent: 30_000,
+				tokens: { input: 2, output: 900, cacheRead: 20_000, cacheWrite: 4_000 },
+				ended: "findings",
+				findings: 0,
+				blocking: 0,
+			});
+			const agent = call(1, {
+				spent: 240_000,
+				tokens: { input: 28, output: 10_881, cacheRead: 230_044, cacheWrite: 46_623 },
+				turns: 31,
+				estimatedUsd: 0.25,
+			});
+			const total = { input: 30, output: 11_781, cacheRead: 250_044, cacheWrite: 50_623 };
+			const code = await cli(
+				["run", "add a test for the parser", "--json"],
+				deps(async ({ files, onEvent, onCall, onSpend }) => {
+					vi.setSystemTime(new Date("2026-12-11T09:00:01.000Z"));
+					onEvent?.(files.event("agent", "claude-sonnet-5-5", undefined, 1));
+					onSpend?.(120_000, { input: 12, output: 4_000, cacheRead: 90_000, cacheWrite: 30_000 });
+					onSpend?.(240_000, agent.tokens);
+					onCall?.(agent);
+					vi.setSystemTime(new Date("2026-12-11T09:01:33.000Z"));
+					onEvent?.(files.event("check", "verify passed"));
+					vi.setSystemTime(new Date("2026-12-11T09:01:40.000Z"));
+					onEvent?.(files.event("review", "call 2: claude-sonnet-5-5", undefined, 2));
+					onSpend?.(270_000, total);
+					onCall?.(review);
+					vi.setSystemTime(new Date("2026-12-11T09:01:54.000Z"));
+					onEvent?.(files.event("end", "delivered"));
+					const branch = `hull/${files.record().id}`;
+					return {
+						outcome: "delivered",
+						endedAt: new Date().toISOString(),
+						spent: 270_000,
+						tokens: total,
+						calls: [agent, review],
+						commit: "4f0c2b9d1e7a6c3b5d8e9f0a1b2c3d4e5f6a7b8c",
+						branch,
+						report: { status: "done", summary: "Added parser tests.", assumptions: [] },
+						changed: ["test/parser.test.ts"],
+						review: { commit: "4f0c2b9d1e7a6c3b5d8e9f0a1b2c3d4e5f6a7b8c", findings: [] },
+					};
+				}),
+			);
+			expect(code).toBe(0);
+			const id = lines(out)[0]?.id as string;
+			const recorded = out.replaceAll(id, "20261211-090000-a1b2");
+			const fixture = new URL("../fixtures/stream.ndjson", import.meta.url);
+			if (process.env.UPDATE_FIXTURES === "1") writeFileSync(fixture, recorded);
+			expect(recorded).toBe(readFileSync(fixture, "utf8"));
+			expect(types(recorded).filter((type) => type === "spend")).toHaveLength(3);
+			expect(types(recorded).filter((type) => type === "call")).toHaveLength(2);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

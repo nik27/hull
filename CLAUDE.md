@@ -24,6 +24,7 @@ A trigger passes only task text a person endorsed. Untrusted text, such as an is
 - No API key in a step container: the key reaches only the proxy, over stdin. A subscription token enters the agent's container only in the opt-in subscription mode, and never reaches setup or verify.
 - Spend is capped at the proxy, not by the agent's estimate.
 - Code over configuration: a pipeline is a TypeScript function. The only repo config is `.hull.json`.
+- Every `--json` output goes through `jsonLine` in `src/cli/json.ts`; never write `JSON.stringify` straight to stdout.
 
 ## Commands
 

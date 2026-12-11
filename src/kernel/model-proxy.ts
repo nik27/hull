@@ -135,6 +135,28 @@ async function startPeer(
 	};
 }
 
+/** What a proxy writes, kept as it arrives. A usage line is counted before `onUsage` hears of it. */
+export function proxyLedger(onUsage?: (line: UsageLine) => void) {
+	const lines: (UsageLine | ReserveLine)[] = [];
+	const statuses: number[] = [];
+	return {
+		lines,
+		statuses,
+		onLine(value: { type?: unknown }): void {
+			if (value.type === "usage" || value.type === "reserve") {
+				lines.push(value as UsageLine | ReserveLine);
+			}
+			// After the push: the cap's ledger never depends on the listener.
+			if (value.type === "usage" && onUsage !== undefined) {
+				try {
+					onUsage(value as UsageLine);
+				} catch {}
+			}
+			if (value.type === "response") statuses.push((value as ResponseLine).status);
+		},
+	};
+}
+
 /** The key goes over stdin only. */
 export async function startProxy(
 	docker: Docker,
@@ -142,6 +164,8 @@ export async function startProxy(
 		readonly key: string;
 		/** In dollars. */
 		readonly capUsd: number;
+		/** Each settled usage line, once this proxy has counted it. What it throws is dropped. */
+		readonly onUsage?: (line: UsageLine) => void;
 	},
 ): Promise<RunProxy> {
 	const token = `hull-${randomBytes(32).toString("hex")}`;
@@ -153,19 +177,8 @@ export async function startProxy(
 		host,
 		port: PEER_PORT,
 	};
-	const lines: (UsageLine | ReserveLine)[] = [];
-	const statuses: number[] = [];
-	const peer = await startPeer(docker, {
-		...options,
-		entry: "main.ts",
-		config,
-		onLine(value) {
-			if (value.type === "usage" || value.type === "reserve") {
-				lines.push(value as UsageLine | ReserveLine);
-			}
-			if (value.type === "response") statuses.push((value as ResponseLine).status);
-		},
-	});
+	const { lines, statuses, onLine } = proxyLedger(options.onUsage);
+	const peer = await startPeer(docker, { ...options, entry: "main.ts", config, onLine });
 	return {
 		baseUrl: `http://${host}:${PEER_PORT}`,
 		token,

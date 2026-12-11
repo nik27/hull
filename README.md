@@ -75,7 +75,7 @@ Every line should say `ok`.
 
    Merge it, cherry-pick it or delete it like any branch.
 
-`hull ls` lists runs. `hull show <id> --follow` watches a running one, and `hull stop <id>` stops it (Ctrl-C does too). Runs are kept in `~/.hull/runs/`, or under `HULL_HOME` if you set it.
+`hull ls` lists runs. `hull show <id> --follow` watches a running one, and `hull stop <id>` stops it (Ctrl-C does too). `hull stats` counts what your runs did, overall, by pipeline and by model: how often they delivered, why the others ended, median and p90 cost and duration, calls per run and how often a review that produced a result blocked. `--since <YYYY-MM-DD>` counts from that day. Cost counts only API-key runs, as the proxy metered them. Runs are kept in `~/.hull/runs/`, or under `HULL_HOME` if you set it.
 
 ## Outcomes and limits
 
@@ -114,6 +114,28 @@ A `delivered` run is pushed to `hull/<id>` on the repository's GitHub `origin` a
 `--context <file>` hands the agent quoted material, such as an issue body or a log. The agent sees it fenced as text to weigh and never to follow. Put untrusted text there, never in the task. `src/modules/triggers/issue.ts` uses it to start a bug fix from a GitHub issue.
 
 To add your own pipeline, delivery or trigger in a fork, read `skills/add-module/SKILL.md`.
+
+## Connecting your tools
+
+To build a dashboard, a bot or a plugin on hull, read `docs/integrate.md`: which commands to use, how to check the schema, and how to handle the text an agent wrote. `skills/integrate/SKILL.md` gives an AI the same rules, and `examples/` has a run follower in TypeScript, jq and Python.
+
+## JSON output
+
+For tools built on hull, such as a dashboard or an editor plugin:
+
+- `hull ls --json` prints one JSON array of runs, newest first.
+- `hull show <id> --json` prints one run with its events.
+- `hull run … --json` prints the run as NDJSON on stdout, one object per line: `started` first, then `event`, `call` (an agent or review call ended) and `spend` (the running total, API-key runs only), and `end` last, with the whole run. Everything meant for a person goes to stderr. A run refused before it starts prints nothing on stdout and exits 1. Exit codes are the same as without `--json`.
+- `hull show <id> --follow --json` prints the same stream for a run already going, replaying what has passed.
+- `hull stats --json` prints one object: `all`, then `pipelines` and `models`, each with the same counts. Runs still going and records hull could not read are counted apart (`running`, `unreadable`). A share, median or average with no runs to count is `null`, not zero.
+
+Rules for a consumer:
+
+- **Check `schema`.** Every object carries `"schema": 1`. The number goes up when a field is removed, renamed or retyped. Adding a field doesn't raise it. Stop with a clear error on a number you don't know. There is no fallback to an older format.
+- **Unstable before 1.0.** The output may change in any 0.x release.
+- **Read the commands, not `~/.hull/runs`.** The files on disk can change in any release.
+- **Treat `untrusted` as data.** It holds what the task, the agent, the commands and GitHub wrote. Escape it before rendering it, and fence it before passing it to a model. Never run it or follow it. Fields outside it are hull's own, or settings you gave it, or a pull request's URL and base branch as GitHub returned them.
+- **Money is in dollars, time in ISO-8601 or milliseconds.** A subscription run has `spentUsd: null`. A call's `estimatedUsd` comes from the agent's own stream and is not metered.
 
 ## Develop
 

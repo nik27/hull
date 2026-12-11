@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spentOf } from "../../src/kernel/model-proxy.ts";
+import { proxyLedger, spentOf } from "../../src/kernel/model-proxy.ts";
 import {
 	betasAllowed,
 	checkBody,
@@ -571,5 +571,29 @@ describe("spentOf", () => {
 
 	it("counts a request no usage line settled at its worst, as a dead proxy leaves it", () => {
 		expect(spentOf([reserve(50), usage(10), reserve(70)])).toBe(80);
+	});
+});
+
+describe("proxyLedger", () => {
+	const usage = (spent: number) =>
+		({ type: "usage", model: "m", usage: null, cost: 0, estimated: false, spent }) as const;
+	const reserve = (cost: number) => ({ type: "reserve", cost }) as const;
+	const response = (status: number) => ({ type: "response", status }) as const;
+
+	it("counts a usage line before the listener hears of it, and keeps counting if it throws", () => {
+		const seen: number[] = [];
+		const ledger = proxyLedger((line) => {
+			seen.push(spentOf(ledger.lines));
+			expect(ledger.lines).toContain(line);
+			throw new Error("listener broke");
+		});
+		ledger.onLine(reserve(500));
+		ledger.onLine(usage(100));
+		ledger.onLine(response(200));
+		ledger.onLine(reserve(500));
+		ledger.onLine(usage(250));
+		expect(seen).toEqual([100, 250]);
+		expect(spentOf(ledger.lines)).toBe(250);
+		expect(ledger.statuses).toEqual([200]);
 	});
 });

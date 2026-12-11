@@ -109,6 +109,12 @@ describe("streamReader", () => {
 		});
 	});
 
+	it("drops a cost that is not a finite amount, which would leave the record unreadable", () => {
+		const huge = `${JSON.stringify(SUCCESS).replace("0.0000528", "1e999")}`;
+		expect(read(INIT, huge)).toEqual({ result: "ok", text: "ok", turns: 1 });
+		expect(read(INIT, { ...SUCCESS, total_cost_usd: -1 })).not.toHaveProperty("costUsd");
+	});
+
 	it("reads an API error with its status", () => {
 		expect(read(INIT, AUTH_ERROR)).toMatchObject({ result: "error", apiStatus: 401 });
 	});
