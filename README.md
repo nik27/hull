@@ -1,4 +1,9 @@
-# hull
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
+    <img src="assets/wordmark.svg" alt="Hull" width="300">
+  </picture>
+</h1>
 
 Hull runs Claude Code on one task in your repository, sealed in containers, and hands back a branch that your own tests passed on. It never touches your working tree: the result is a local branch `hull/<id>`, or a draft pull request if you ask for one.
 
