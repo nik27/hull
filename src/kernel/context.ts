@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type AgentRun, runAgent } from "./agent.ts";
 import { BranchMoved, moveBranch, writeBranch } from "./branch.ts";
 import { type BriefInput, brief, type RepoInstruction, reviewBrief } from "./brief.ts";
+import { checkChange, lockedChange } from "./check-files.ts";
 import { type CheckOptions, type CommandFailure, verify } from "./checks.ts";
 import {
 	AGENT_TOOLS,
@@ -477,7 +478,12 @@ export function createContext(options: ContextOptions): {
 	}
 
 	/** Result commit, scans, branch and path checks: the kernel's, whatever the pipeline does. */
-	async function result(ran: AgentRun, usageLimit: boolean, reserve: number): Promise<AgentResult> {
+	async function result(
+		ran: AgentRun,
+		usageLimit: boolean,
+		reserve: number,
+		locked: readonly string[],
+	): Promise<AgentResult> {
 		const { report } = ran;
 		files.update({ report });
 		if (usageLimit) {
@@ -510,6 +516,7 @@ export function createContext(options: ContextOptions): {
 			return { kind: "unchanged", report };
 		}
 		const { commit } = made;
+		const parent = state.head ?? input.commit;
 		const changed = await changedPaths(git, input, commit);
 		// Before anything reaches the repository: no branch, no objects.
 		const matcher = files.secret;
@@ -536,6 +543,9 @@ export function createContext(options: ContextOptions): {
 			...facts,
 			refused: await refusedPath(git, input, commit, changed, config.refused),
 			deps: await dependencyChange(git, input, commit, changed),
+			checks:
+				(await lockedChange(git, input, parent, commit, locked)) ??
+				(await checkChange(git, input, commit, changed, config.verify)),
 		});
 		// A blocked report still gets verified; the kernel settles it.
 		if (checked.outcome !== "delivered" && checked.reason !== "report_blocked") return end(checked);
@@ -728,7 +738,7 @@ export function createContext(options: ContextOptions): {
 					}
 					if (got.kind === "end") return end(got.ending);
 					try {
-						return await result(got.ran, got.usageLimit, reserve);
+						return await result(got.ran, got.usageLimit, reserve, call.locked ?? []);
 					} finally {
 						removeTree(got.ran.dir);
 					}

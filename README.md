@@ -9,7 +9,7 @@ Hull runs Claude Code on one task in your repository, sealed in containers, and 
 - The agent works in a container on a sealed Docker network. Its only way out is a proxy that forwards model calls to the Anthropic API. No DNS, no internet, no route to your machine.
 - Your API key never enters a container. It goes to the proxy over stdin, and the proxy enforces the run's spend cap.
 - Setup (installing dependencies) runs once, on your base commit, before the agent starts. Verify runs with no network, in a fresh checkout of the result.
-- Hull builds the result commit itself. It refuses changes to CI workflows, `CLAUDE.md`, `.claude/`, `.hull.json` and similar paths, stops when the agent changes dependency manifests or lockfiles, and scans everything it stores for your key and tokens.
+- Hull builds the result commit itself. It refuses changes to CI workflows, `CLAUDE.md`, `.claude/`, `.hull.json` and similar paths, stops when the agent changes dependency manifests or lockfiles, or what verify runs (`package.json` scripts, test and lint config, shared test setup such as `conftest.py`, a script your verify commands name), and scans everything it stores for your key and tokens.
 - A reviewer agent reads the passing result. Blocking findings get one fix round, and verify runs again.
 
 ## Requirements
@@ -55,7 +55,7 @@ Every line should say `ok`.
    - `verify` is required: a run that cannot fail proves nothing. Each command must pass.
    - `setup` runs with network on your base commit, before the agent.
    - `image` is the base image, pinned by digest (`name@sha256:…`). Without it hull uses a Node 26 Debian image; pick one with your toolchain, such as a uv image for Python.
-   - `refused` adds path globs the agent may not change.
+   - `refused` adds path globs the agent may not change. Hull follows the files your verify commands and their `package.json` scripts name, not what those files load in turn; list those here.
 
 2. Run a task:
 
@@ -79,11 +79,11 @@ Every line should say `ok`.
 
 ## Outcomes and limits
 
-| Outcome               | Exit code | Meaning                                                                                                                                                                     |
-| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delivered`           | 0         | Verify passed on the result, the agent reported done, and the review found nothing blocking, or its fix round passed.                                                       |
-| `needs_you`           | 2         | A branch may exist, but something needs your eyes: verify stayed red, a refused path or dependency change, blocking review findings, the spend cap. `hull show` says which. |
-| `failed` or `stopped` | 1         | Setup failed, the agent crashed or timed out, or you stopped the run.                                                                                                       |
+| Outcome               | Exit code | Meaning                                                                                                                                                                                                 |
+| --------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delivered`           | 0         | Verify passed on the result, the agent reported done, and the review found nothing blocking, or its fix round passed.                                                                                   |
+| `needs_you`           | 2         | A branch may exist, but something needs your eyes: verify stayed red, a refused path, a change to dependencies or to what verify runs, blocking review findings, the spend cap. `hull show` says which. |
+| `failed` or `stopped` | 1         | Setup failed, the agent crashed or timed out, or you stopped the run.                                                                                                                                   |
 
 Each run has a $5 spend cap (api-key mode), a 60-minute wall, and 200 agent turns per call. `--model` picks the model (`claude-sonnet-5-5` by default) and `--effort` its effort level.
 

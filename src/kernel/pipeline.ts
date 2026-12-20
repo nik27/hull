@@ -15,6 +15,11 @@ export interface AgentCall {
 	readonly feedback?: CommandFailed;
 	/** A review's blocking findings, fenced into the brief for the agent to fix. */
 	readonly findings?: readonly Finding[];
+	/**
+	 * Paths this call must leave as the branch head has them, such as a test an earlier call wrote. The
+	 * kernel ends the run with `checks_changed` when one differs.
+	 */
+	readonly locked?: readonly string[];
 	readonly model?: string;
 	readonly effort?: Effort;
 }

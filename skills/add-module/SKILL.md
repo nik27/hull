@@ -16,7 +16,7 @@ What a run does between setup and the end: which agent calls, checks and reviews
 - **Where:** `src/modules/<name>.ts`, exporting a `Pipeline` (from `src/kernel/pipeline.ts`). `src/modules/default.ts` is the reference: read it first.
 - **Registered:** in `pipelines` in `src/modules/index.ts`. `hull run "<task>" --pipeline <name>` runs it; `default` runs when none is named.
 - **Interface:** `(ctx: RunContext) => Promise<Decision>`. `ctx` gives:
-  - `ctx.agent(call?)`: one agent call on the branch head. `call.instruction` is your own words for this call ("write a failing test that shows the bug; change no other code"), at most 4 KiB; the kernel fences it in the brief after the task. `call.feedback` passes a verify failure back, `call.findings` a review's blocking findings. It returns `commit`, `unchanged` or `ended`.
+  - `ctx.agent(call?)`: one agent call on the branch head. `call.instruction` is your own words for this call ("write a failing test that shows the bug; change no other code"), at most 4 KiB; the kernel fences it in the brief after the task. `call.feedback` passes a verify failure back, `call.findings` a review's blocking findings. `call.locked` lists paths this call must leave as they are, such as a red test an earlier call wrote; the kernel ends the run when one changes. It returns `commit`, `unchanged` or `ended`.
   - `ctx.check()`: the repository's verify commands on the head. `passed` or not, with the failure.
   - `ctx.review(call?)`: a read-only reviewer on a head that passed the last check.
   - `ctx.task`, `ctx.context` (from `--context`, may be absent), `ctx.signal`, `ctx.spend()`, `ctx.event(step, text)`.
@@ -47,7 +47,7 @@ Anything that starts runs: a cron job, an issue watcher, a webhook. It is not an
 ## Rules a module must not break
 
 - A module gets `RunContext` and nothing else: no model credential, Docker, writable `.git` or forge token. Import from `src/kernel/` only types and the text helpers in `src/kernel/text.ts`.
-- Every result guard (result commit, token scan, refused paths, dependency changes, branch writes) stays in `ctx.agent()` and `ctx.check()`. A module never builds or verifies a commit itself, and only `settle` decides `delivered`.
+- Every result guard (result commit, token scan, refused paths, dependency changes, changes to what verify runs, locked paths, branch writes) stays in `ctx.agent()` and `ctx.check()`. A module never builds or verifies a commit itself, and only `settle` decides `delivered`.
 - Agent output is untrusted: the report, findings, changed paths and verify output. Never copy it into an `instruction`, a task or a command; hand it back through `feedback` or `findings`, which the kernel fences.
 - `call.instruction` is the pipeline's own fixed words. `ctx.task` and `ctx.context` already reach every brief, fenced; do not paste them into an instruction.
 - Keep fork changes inside `src/modules/`, `test/` and `skills/`, so upstream merges stay small.

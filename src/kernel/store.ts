@@ -23,6 +23,8 @@ export type NeedsYou =
 	| "spend_cap"
 	| "refused_path"
 	| "deps_changed"
+	/** What verify runs, or a path the pipeline locked. */
+	| "checks_changed"
 	| "no_change"
 	| "verify_red"
 	| "report_blocked"
