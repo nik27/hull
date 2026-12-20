@@ -35,3 +35,18 @@ export function codeBlock(text: string): string {
 	const fence = "`".repeat(Math.max(3, longest + 1));
 	return `${fence}text\n${text}\n${fence}`;
 }
+
+const TEST_DIRS = new Set(["test", "tests", "__tests__"]);
+const TEST_NAME = [/\.test\./, /\.spec\./, /^test_.*\.py$/, /_test\.py$/, /_test\.go$/];
+
+/** A path under test/, tests/ or __tests__/, or named like a test file. */
+export function isTestFile(path: string): boolean {
+	const parts = path
+		.replace(/\\/g, "/")
+		.split("/")
+		.filter((p) => p !== "" && p !== ".");
+	const name = parts.at(-1);
+	if (name === undefined) return false;
+	if (parts.slice(0, -1).some((dir) => TEST_DIRS.has(dir))) return true;
+	return TEST_NAME.some((pattern) => pattern.test(name));
+}

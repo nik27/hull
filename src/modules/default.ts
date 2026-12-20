@@ -1,5 +1,5 @@
 import type { Decision } from "../kernel/outcome.ts";
-import type { Pipeline, RunContext } from "../kernel/pipeline.ts";
+import type { AgentCall, Pipeline, RunContext } from "../kernel/pipeline.ts";
 import type { CommandFailed } from "../kernel/store.ts";
 
 /** Verify retries after the first attempt. */
@@ -30,6 +30,9 @@ export interface Details {
 	readonly blocked?: string;
 }
 
+/** What each agent call of `attempts` or `reviewRound` is given. */
+type EveryCall = Pick<AgentCall, "instruction" | "locked">;
+
 const said = (decision: Decision, detail: string | undefined): Decision =>
 	detail === undefined ? decision : { ...decision, detail };
 
@@ -40,14 +43,14 @@ const said = (decision: Decision, detail: string | undefined): Decision =>
  */
 export async function attempts(
 	ctx: RunContext,
-	instruction?: string,
+	call: EveryCall = {},
 	first?: CommandFailed,
 	details: Details = {},
 ): Promise<Decision | undefined> {
 	let feedback: CommandFailed | undefined = first;
 	for (let retry = 0; ; retry++) {
 		const made = await ctx.agent({
-			...(instruction !== undefined && { instruction }),
+			...call,
 			...(feedback !== undefined && { feedback }),
 		});
 		if (made.kind === "ended") return made.ending;
@@ -83,7 +86,7 @@ export const defaultPipeline: Pipeline = async (ctx) => {
 /** A review of a head that passed, and one fix round on its blocking findings. */
 export async function reviewRound(
 	ctx: RunContext,
-	instruction?: string,
+	call: EveryCall = {},
 	details: Details = {},
 ): Promise<Decision> {
 	const reviewed = await ctx.review();
@@ -99,7 +102,7 @@ export async function reviewRound(
 		detail: `${detail}; ${blocking.length} blocking findings`,
 	});
 	const fixed = await ctx.agent({
-		...(instruction !== undefined && { instruction }),
+		...call,
 		findings: blocking,
 	});
 	if (fixed.kind === "ended") return fixed.ending;

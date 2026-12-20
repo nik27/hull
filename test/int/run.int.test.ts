@@ -18,6 +18,7 @@ import {
 	readEvents,
 	SCRATCH_DIR,
 } from "../../src/kernel/store.ts";
+import { bugfixPipeline } from "../../src/modules/bugfix.ts";
 import { githubDelivery } from "../../src/modules/github.ts";
 import { fakeSite, githubLike } from "../unit/support/github.ts";
 import { record as recordWith } from "../unit/support/record.ts";
@@ -45,6 +46,8 @@ const newRecord = (repo: string, task: string, token?: string) =>
 const TOKEN = "sk-ant-oat01-fake-subscription-token-for-hull-tests";
 
 interface Case {
+	/** Added to the base commit. */
+	readonly base?: Record<string, string>;
 	readonly script?: object;
 	readonly setup?: readonly string[];
 	readonly verify?: readonly string[];
@@ -58,6 +61,7 @@ async function runCase(test: Case) {
 	const source = makeRepo(path.join(dir(), "src"), {
 		"a.txt": "a\n",
 		".hull.json": JSON.stringify(config),
+		...test.base,
 	});
 	const token = test.subscription ? TOKEN : undefined;
 	const files = newRecord(source, `FAKE:${JSON.stringify(test.script ?? {})}`, token);
@@ -480,6 +484,37 @@ describe("runTask", () => {
 			branch: branchOf(record),
 		});
 		expect(steps).not.toContain("verify");
+	});
+
+	it("does not verify a result that changes what verify runs", async () => {
+		const { record, steps } = await runCase({
+			base: { "check.sh": "test -f b.txt\n" },
+			script: { write: { "check.sh": "exit 0\n" } },
+			verify: ["sh check.sh"],
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "checks_changed",
+			detail: "check.sh",
+			branch: branchOf(record),
+		});
+		expect(steps).not.toContain("verify");
+	});
+
+	it("ends a bug fix that edits its red test, though verify would pass", async () => {
+		const { record } = await runCase({
+			script: {
+				write: { "bug.test.txt": "expects c\n" },
+				retry: { write: { "bug.test.txt": "expects nothing\n", "c.txt": "c\n" } },
+			},
+			verify: ["test -f c.txt"],
+			options: { pipeline: bugfixPipeline },
+		});
+		expect(record).toMatchObject({
+			outcome: "needs_you",
+			reason: "checks_changed",
+			detail: "bug.test.txt",
+		});
 	});
 
 	it("ends no_change with no branch when the agent changed nothing", async () => {

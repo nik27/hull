@@ -45,6 +45,11 @@ describe("decide", () => {
 			{ outcome: "needs_you", reason: "deps_changed", detail: "package-lock.json" },
 		],
 		[
+			"changed checks over verify and the report",
+			{ ...clean, checks: "vitest.config.ts", verifyFailed: true, report: "blocked" },
+			{ outcome: "needs_you", reason: "checks_changed", detail: "vitest.config.ts" },
+		],
+		[
 			"no change over the report",
 			{ ...clean, noChange: true, report: "blocked" },
 			{ outcome: "needs_you", reason: "no_change" },

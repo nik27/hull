@@ -1,18 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { AgentResult, CheckResult } from "../../src/kernel/pipeline.ts";
+import { isTestFile } from "../../src/kernel/text.ts";
 import {
 	bugfixPipeline,
 	FIX_INSTRUCTION,
-	isTestFile,
 	REPRODUCE_INSTRUCTION,
 } from "../../src/modules/bugfix.ts";
 import { pipelines } from "../../src/modules/index.ts";
 import { commit, DONE, failure, fakeContext, red } from "./support/context.ts";
 
+/** The red test: every later call must leave it alone. */
+const LOCKED = ["test/unit/a.test.ts"];
 const tests = (n: number): AgentResult => ({
 	kind: "commit",
 	commit: `c${n}`,
-	changed: ["test/unit/a.test.ts"],
+	changed: LOCKED,
 	report: DONE,
 });
 const pass = (n: number): CheckResult => ({ passed: true, commit: `c${n}` });
@@ -62,7 +64,7 @@ describe("bugfix pipeline", () => {
 		expect(await bugfixPipeline(f.ctx)).toEqual({ outcome: "delivered" });
 		expect(f.calls).toEqual([
 			{ instruction: REPRODUCE_INSTRUCTION },
-			{ instruction: FIX_INSTRUCTION, feedback: failure("red test") },
+			{ instruction: FIX_INSTRUCTION, locked: LOCKED, feedback: failure("red test") },
 		]);
 		expect(f.reviews()).toBe(1);
 	});
@@ -105,7 +107,11 @@ describe("bugfix pipeline", () => {
 	it("retries with the latest failure fed back", async () => {
 		const f = fakeContext([tests(1), commit(2), commit(3)], [red(1), red(2), pass(3)]);
 		expect(await bugfixPipeline(f.ctx)).toEqual({ outcome: "delivered" });
-		expect(f.calls[2]).toMatchObject({ instruction: FIX_INSTRUCTION, feedback: failure("fail 2") });
+		expect(f.calls[2]).toMatchObject({
+			instruction: FIX_INSTRUCTION,
+			locked: LOCKED,
+			feedback: failure("fail 2"),
+		});
 	});
 
 	it("stops after three retries", async () => {
@@ -164,7 +170,11 @@ describe("bugfix pipeline", () => {
 		} as const;
 		const f = fakeContext([tests(1), commit(2), commit(3)], [red(1), pass(2), pass(3)], [review]);
 		expect(await bugfixPipeline(f.ctx)).toEqual({ outcome: "delivered" });
-		expect(f.calls[2]).toEqual({ instruction: FIX_INSTRUCTION, findings: [finding] });
+		expect(f.calls[2]).toEqual({
+			instruction: FIX_INSTRUCTION,
+			locked: LOCKED,
+			findings: [finding],
+		});
 	});
 
 	it("names a blocked report after the review's fix round", async () => {

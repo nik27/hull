@@ -11,6 +11,8 @@ export interface Facts {
 	readonly refused?: string | undefined;
 	/** The first path that changes dependencies. */
 	readonly deps?: string | undefined;
+	/** The first path that changes what verify runs, or that the pipeline locked. */
+	readonly checks?: string | undefined;
 	readonly noChange?: boolean;
 	readonly verifyFailed?: boolean;
 	readonly report?: Report["status"];
@@ -40,6 +42,7 @@ export function decide(facts: Facts): Decision {
 	if (facts.agent === "timeout") return { outcome: "failed", reason: "agent_timeout" };
 	if (facts.refused !== undefined) return needsYou("refused_path", facts.refused);
 	if (facts.deps !== undefined) return needsYou("deps_changed", facts.deps);
+	if (facts.checks !== undefined) return needsYou("checks_changed", facts.checks);
 	if (facts.noChange) return needsYou("no_change");
 	if (facts.verifyFailed) return needsYou("verify_red");
 	if (facts.report !== undefined && facts.report !== "done") return needsYou("report_blocked");

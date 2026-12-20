@@ -56,10 +56,16 @@ const isDependencyFile = (file: string) => {
 	return DEPENDENCY_FILES.has(name) || /^requirements.*\.(txt|in)$/.test(name);
 };
 
-/** Comparable text, or `undefined` when unreadable. */
-async function dependencyKeys(git: Git, input: Input, commit: string, file: string) {
+/** The manifest's `keys` as comparable text, or `undefined` when unreadable. */
+export async function manifestKeys(
+	git: Git,
+	input: Input,
+	commit: string,
+	file: string,
+	keys: readonly string[],
+): Promise<string | undefined> {
 	const entry = await treeEntry(git, input.hostGit, commit, file);
-	if (entry === undefined) return JSON.stringify(DEPENDENCY_KEYS.map(() => null));
+	if (entry === undefined) return JSON.stringify(keys.map(() => null));
 	if (!isRegular(entry.mode)) return undefined;
 	const blob = await readBlob(git, input.hostGit, entry.id, MAX_MANIFEST);
 	if (blob === undefined) return undefined;
@@ -67,7 +73,7 @@ async function dependencyKeys(git: Git, input: Input, commit: string, file: stri
 		const value: unknown = JSON.parse(blob.toString("utf8"));
 		if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
 		const fields = value as Record<string, unknown>;
-		return JSON.stringify(DEPENDENCY_KEYS.map((key) => fields[key] ?? null));
+		return JSON.stringify(keys.map((key) => fields[key] ?? null));
 	} catch {
 		return undefined;
 	}
@@ -86,8 +92,8 @@ export async function dependencyChange(
 	for (const file of changed) {
 		if (isDependencyFile(file)) return file;
 		if (path.posix.basename(file).toLowerCase() !== "package.json") continue;
-		const before = await dependencyKeys(git, input, input.commit, file);
-		const after = await dependencyKeys(git, input, result, file);
+		const before = await manifestKeys(git, input, input.commit, file, DEPENDENCY_KEYS);
+		const after = await manifestKeys(git, input, result, file, DEPENDENCY_KEYS);
 		if (after === undefined || before !== after) return file;
 	}
 	return undefined;
