@@ -1,30 +1,53 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
-/** Start time per `ps`, `undefined` when gone; throws when it can't tell. */
+/** A hash of what the system says of its start, `undefined` when gone; throws when it can't tell. */
 export type StartOf = (pid: number) => string | undefined;
 
-/** `ps -o lstart=` for one pid: throws when `ps` fails, `""` when no such process. */
-export type Ps = (pid: number) => string;
+/** One process's start, the same at every read: throws or `""` when there is none to read. */
+export type ReadStart = (pid: number) => string;
 /** `kill(pid, 0)`: throws ESRCH when there is no such process. */
 export type Probe = (pid: number) => void;
 
-const ps: Ps = (pid) =>
+const psStart: ReadStart = (pid) =>
 	execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
 		encoding: "utf8",
 		env: { PATH: "/bin:/usr/bin", TZ: "UTC", LC_ALL: "C" },
 		stdio: ["ignore", "pipe", "ignore"],
 	});
 
+/**
+ * Linux: the boot's id and the process's start in ticks since that boot. `ps` adds those ticks to a
+ * boot time that moves with the clock, so its start time for a live process can change.
+ */
+export function procStart(
+	pid: number,
+	read: (file: string) => string = (file) => readFileSync(file, "utf8"),
+): string {
+	const boot = read("/proc/sys/kernel/random/boot_id").trim();
+	const stat = read(`/proc/${pid}/stat`);
+	// Field 22. The name, field 2, is in parentheses and can hold spaces and parentheses itself.
+	const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+	if (boot === "" || !/^\d+$/.test(ticks)) throw new Error(`/proc/${pid}/stat is not as expected`);
+	return `${boot} ${ticks}`;
+}
+
+const readStart: ReadStart = process.platform === "linux" ? (pid) => procStart(pid) : psStart;
+
 const probe: Probe = (pid) => {
 	process.kill(pid, 0);
 };
 
 /**
- * Gone only when `kill(pid, 0)` says ESRCH: `ps` also fails when it can't run or can't see the
- * process (a fork failure, Linux `hidepid`), and that is not proof.
+ * Gone only when `kill(pid, 0)` says ESRCH: the read also fails when `ps` can't run or the process
+ * can't be seen (a fork failure, Linux `hidepid`), and that is not proof.
  */
-export function startOf(pid: number, read: Ps = ps, signal: Probe = probe): string | undefined {
+export function startOf(
+	pid: number,
+	read: ReadStart = readStart,
+	signal: Probe = probe,
+): string | undefined {
 	let line = "";
 	try {
 		line = read(pid).trim();

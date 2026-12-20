@@ -11,7 +11,7 @@ import {
 	networkArgs,
 	subnetAt,
 } from "../../src/kernel/docker/networks.ts";
-import { ownerIsDead, ownerOf, startOf } from "../../src/kernel/docker/owner.ts";
+import { ownerIsDead, ownerOf, procStart, startOf } from "../../src/kernel/docker/owner.ts";
 import { tempDir } from "./support/repo.ts";
 
 const ok = { code: 0, stdout: "", stderr: "" };
@@ -139,6 +139,60 @@ describe("owners", () => {
 		expect(startOf(7, () => "Tue Dec  8 10:00:00 2026\n", errno("ESRCH"))).toMatch(
 			/^[0-9a-f]{12}$/,
 		);
+	});
+
+	describe("on Linux", () => {
+		const BOOT = "d307af04-6caa-4d75-9274-a8793898c83e\n";
+		const files = (ticks: string, boot = BOOT, name = "node"): Record<string, string> => ({
+			"/proc/sys/kernel/random/boot_id": boot,
+			"/proc/7/stat": `7 (${name}) S 1 7 7 0 -1 4194560 900 0 0 0 5 2 0 0 20 0 11 0 ${ticks} 1000 200\n`,
+		});
+		const proc = (found: Record<string, string>) => (file: string) => {
+			const text = found[file];
+			if (text === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+			return text;
+		};
+		/** A live pid 7, with these files to read. */
+		const alive = (found: Record<string, string>) => (pid: number) =>
+			startOf(
+				pid,
+				(one) => procStart(one, proc(found)),
+				() => {},
+			);
+
+		it("reads a start from the boot and its ticks, whatever the process is called", () => {
+			const start = "d307af04-6caa-4d75-9274-a8793898c83e 28160720";
+			expect(procStart(7, proc(files("28160720")))).toBe(start);
+			expect(procStart(7, proc(files("28160720", BOOT, "a) S 1 (b c")))).toBe(start);
+		});
+
+		it("tells a reused pid apart, in this boot and after another", () => {
+			const owner = ownerOf(7, alive(files("28160720")));
+			expect(ownerIsDead(owner, alive(files("28160720")))).toBe(false);
+			expect(ownerIsDead(owner, alive(files("28160721")))).toBe(true);
+			expect(ownerIsDead(owner, alive(files("28160720", "another-boot\n")))).toBe(true);
+		});
+
+		it("never judges dead a live process it can't read", () => {
+			const whole = files("1");
+			const boot = "/proc/sys/kernel/random/boot_id";
+			const unreadable: Record<string, string>[] = [
+				{ [boot]: whole[boot] as string },
+				{ "/proc/7/stat": whole["/proc/7/stat"] as string },
+				files("1", "\n"),
+				files("x"),
+				{ ...whole, "/proc/7/stat": "" },
+			];
+			for (const found of unreadable) {
+				expect(() => alive(found)(7)).toThrow("could not be read");
+				expect(ownerIsDead("7.aaa", alive(found))).toBe(false);
+			}
+		});
+
+		it.runIf(process.platform === "linux")("reads this process from /proc", () => {
+			expect(procStart(process.pid)).toMatch(/^[0-9a-f-]{36} \d+$/);
+			expect(procStart(process.pid)).toBe(procStart(process.pid));
+		});
 	});
 
 	it("never judges dead an owner whose ps failed on a live or hidden process", () => {
