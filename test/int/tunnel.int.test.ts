@@ -1,8 +1,21 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { createRunNetworks, PEER_PORT, type RunNetworks } from "../../src/kernel/docker/peer.ts";
+import {
+	createRunNetworks,
+	PEER_PORT,
+	type RunNetworks,
+	stepAttachments,
+} from "../../src/kernel/docker/peer.ts";
 import type { RunId } from "../../src/kernel/docker/spec.ts";
 import { API_TARGET, type RunTunnel, startTunnel } from "../../src/kernel/model-proxy.ts";
-import { host, newRun, type Probed, runScript, type Target } from "./support/containers.ts";
+import {
+	agentSpec,
+	collect,
+	host,
+	newRun,
+	type Probed,
+	runScript,
+	type Target,
+} from "./support/containers.ts";
 
 // Subscription mode's peer. What it lets through is recorded here, the accepted gap included: the
 // allowed target is the whole API, whatever the agent sends inside TLS.
@@ -78,4 +91,32 @@ describe("the subscription tunnel, from a sealed container", () => {
 			error: "ECONNREFUSED",
 		});
 	});
+});
+
+it("finds its address free when steps were on the sealed network first", async () => {
+	const early = newRun();
+	try {
+		const nets = await createRunNetworks(host, early);
+		const script =
+			"console.log(os.networkInterfaces().eth0[0].address); setTimeout(() => {}, 60000)";
+		// Docker's first free address is the gateway's, which a sealed network leaves free; the
+		// second would be the peer's.
+		for (let i = 0; i < 2; i++) {
+			const step = await host.start(
+				agentSpec(early, { command: ["node", "-e", script], networks: stepAttachments(nets) }),
+			);
+			const address = collect(step.stdout);
+			await expect.poll(address, { timeout: 20_000 }).toMatch(/\n$/);
+			expect(address().trim()).not.toBe(nets.peerIp);
+		}
+		const peer = await startTunnel(host, {
+			run: early,
+			image: inject("proxyImageId"),
+			networks: nets,
+			wallSeconds: 60,
+		});
+		expect(peer.died()).toBe(false);
+	} finally {
+		await host.removeRun(early);
+	}
 });

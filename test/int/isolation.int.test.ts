@@ -51,7 +51,7 @@ describe("a sealed container", () => {
 		const { code, stdout } = await finish(
 			agentSpec(run, {
 				command: ["claude", "--version"],
-				networks: [{ network: peer.sealed.name }],
+				networks: [{ network: peer.sealed }],
 			}),
 		);
 		expect(code).toBe(0);

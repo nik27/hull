@@ -30,6 +30,12 @@ export function addressIn(subnet: string, offset: number): string {
 /** The peer (proxy or stand-in) on the sealed network. */
 export const PEER_OFFSET = 2;
 
+/**
+ * Where Docker takes addresses nobody asked for: the upper half, 4 to 6. The peer's is outside, so
+ * no step can hold it, whatever starts first.
+ */
+const stepRange = (subnet: string): string => `${addressIn(subnet, 4)}/30`;
+
 export function networkArgs(
 	run: RunId,
 	kind: NetworkKind,
@@ -45,6 +51,7 @@ export function networkArgs(
 		...OPTIONS[kind],
 		"--subnet",
 		subnet,
+		...(kind === "sealed" ? ["--ip-range", stepRange(subnet)] : []),
 		...runLabels(run, owner),
 		name,
 	];

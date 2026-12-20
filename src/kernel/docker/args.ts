@@ -38,7 +38,8 @@ export function runArgs(spec: ContainerSpec, name: string, owner: string): strin
 	args.push("--label", `${ROLE_LABEL}=${spec.role}`);
 	args.push("--env-file", `/dev/fd/${ENV_FD}`);
 	for (const { network, ip } of spec.networks) {
-		args.push("--network", ip === undefined ? `name=${network}` : `name=${network},ip=${ip}`);
+		const { name } = network;
+		args.push("--network", ip === undefined ? `name=${name}` : `name=${name},ip=${ip}`);
 	}
 	if (spec.networks.length === 0) args.push("--network", "none");
 	for (const mount of spec.mounts) {

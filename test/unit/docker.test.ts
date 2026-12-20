@@ -9,6 +9,7 @@ import {
 	addressIn,
 	createNetwork,
 	networkArgs,
+	PEER_OFFSET,
 	subnetAt,
 } from "../../src/kernel/docker/networks.ts";
 import { ownerIsDead, ownerOf, startOf } from "../../src/kernel/docker/owner.ts";
@@ -83,6 +84,14 @@ describe("networks", () => {
 		const egress = networkArgs("r1", "egress", "n", "10.232.0.0/29", "o");
 		expect(egress).not.toContain("--internal");
 		expect(egress).toContain("com.docker.network.bridge.enable_icc=false");
+	});
+
+	it("keeps the peer's address out of what Docker hands to steps", () => {
+		const sealed = networkArgs("r1", "sealed", "n", "10.232.1.8/29", "o");
+		// 12 to 15; the peer's is 10.
+		expect(sealed[sealed.indexOf("--ip-range") + 1]).toBe("10.232.1.12/30");
+		expect(addressIn("10.232.1.8/29", PEER_OFFSET)).toBe("10.232.1.10");
+		expect(networkArgs("r1", "egress", "n", "10.232.1.8/29", "o")).not.toContain("--ip-range");
 	});
 
 	it("walks 10.232.0.0/16 in /29s, and gives their addresses", () => {

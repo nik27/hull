@@ -23,9 +23,9 @@ export async function createRunNetworks(docker: Docker, run: RunId): Promise<Run
 }
 
 export function peerAttachments({ sealed, egress, peerIp }: RunNetworks): Attachment[] {
-	return [{ network: sealed.name, ip: peerIp }, { network: egress.name }];
+	return [{ network: sealed, ip: peerIp }, { network: egress }];
 }
 
 export function stepAttachments({ sealed }: RunNetworks): Attachment[] {
-	return [{ network: sealed.name }];
+	return [{ network: sealed }];
 }
