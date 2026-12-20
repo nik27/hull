@@ -74,7 +74,9 @@ describe("setup", () => {
 			expect(spec.env).toEqual({ HOME: "/home/agent" });
 			expect(spec.role).toBe("setup");
 			expect(spec.workdir).toBe("/workspace");
-			expect(spec.networks).toEqual([{ network: "net-egress" }]);
+			expect(spec.networks).toEqual([
+				{ network: expect.objectContaining({ name: "net-egress", kind: "egress" }) },
+			]);
 			expect(spec.mounts.map((m) => [m.container, m.readOnly])).toEqual([
 				["/workspace", false],
 				["/home/agent", false],

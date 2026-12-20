@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { envFile, runArgs } from "../../src/kernel/docker/args.ts";
-import type { ContainerSpec } from "../../src/kernel/docker/spec.ts";
+import type { ContainerSpec, NetworkKind } from "../../src/kernel/docker/spec.ts";
+
+const net = (name: string, kind: NetworkKind) => ({ name, kind, subnet: "10.232.0.0/29" });
 
 const SPEC: ContainerSpec = {
 	run: "r1",
-	role: "agent",
+	role: "peer",
 	image: "sha256:abc",
 	command: ["claude", "--flag"],
 	user: { uid: 501, gid: 20 },
@@ -14,7 +16,10 @@ const SPEC: ContainerSpec = {
 		{ host: "/h/s", container: "/skills", readOnly: true },
 	],
 	home: { path: "/home/agent", sizeMb: 64 },
-	networks: [{ network: "net-a", ip: "10.232.0.2" }, { network: "net-b" }],
+	networks: [
+		{ network: net("net-a", "sealed"), ip: "10.232.0.2" },
+		{ network: net("net-b", "egress") },
+	],
 	limits: { memoryMb: 512, cpus: 1.5, pids: 100, wallSeconds: 60 },
 };
 const args = (part: Partial<ContainerSpec> = {}) => runArgs({ ...SPEC, ...part }, "n-1", "own-1");
@@ -59,7 +64,7 @@ describe("runArgs", () => {
 
 	it("labels, attaches, mounts and homes as the spec says", () => {
 		const list = args();
-		expect(values(list, "--label")).toEqual(["hull.run=r1", "hull.owner=own-1", "hull.role=agent"]);
+		expect(values(list, "--label")).toEqual(["hull.run=r1", "hull.owner=own-1", "hull.role=peer"]);
 		expect(values(list, "--network")).toEqual(["name=net-a,ip=10.232.0.2", "name=net-b"]);
 		expect(values(args({ networks: [] }), "--network")).toEqual(["none"]);
 		expect(values(list, "--mount")).toEqual([

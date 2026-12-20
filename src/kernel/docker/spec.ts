@@ -21,10 +21,18 @@ export interface Mount {
 }
 
 export interface Attachment {
-	readonly network: string;
-	/** Any free one when left out. */
+	readonly network: Network;
+	/** Any free one when left out. Only the peer may ask for one. */
 	readonly ip?: string;
 }
+
+/** The kinds of network each role may join. */
+const JOINS: Record<ContainerRole, readonly NetworkKind[]> = {
+	setup: ["egress"],
+	agent: ["sealed"],
+	check: [],
+	peer: ["sealed", "egress"],
+};
 
 export interface Limits {
 	readonly memoryMb: number;
@@ -62,7 +70,10 @@ export class ContainerSpecError extends Error {
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
 const CONTROL = /[\x00-\x1f\x7f]/;
 
-/** Refuses what could turn a value into another option: an env-file line, a mount field, root. */
+/**
+ * Refuses what could turn a value into another option (an env-file line, a mount field), root, and
+ * a network or a fixed address that is not for the role.
+ */
 export function checkSpec(spec: ContainerSpec): ContainerSpec {
 	if (!RUN_ID.test(spec.run)) throw new ContainerSpecError("run", "must be a run id");
 	for (const field of ["uid", "gid"] as const) {
@@ -78,6 +89,15 @@ export function checkSpec(spec: ContainerSpec): ContainerSpec {
 		}
 		if (/[\n\r\0]/.test(value) || Buffer.byteLength(value) > 32 * 1024) {
 			throw new ContainerSpecError(`env.${name}`, "must hold no line break or NUL, ≤ 32 KiB");
+		}
+	}
+	for (const [i, { network, ip }] of spec.networks.entries()) {
+		if (!JOINS[spec.role].includes(network.kind)) {
+			const rule = `must not be ${network.kind} for the role ${spec.role}`;
+			throw new ContainerSpecError(`networks[${i}]`, rule);
+		}
+		if (ip !== undefined && spec.role !== "peer") {
+			throw new ContainerSpecError(`networks[${i}].ip`, "is only for the peer");
 		}
 	}
 	const paths = [

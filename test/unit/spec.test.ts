@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type ContainerSpec, checkSpec } from "../../src/kernel/docker/spec.ts";
+import {
+	type ContainerRole,
+	type ContainerSpec,
+	checkSpec,
+	type NetworkKind,
+} from "../../src/kernel/docker/spec.ts";
 
 const SPEC: ContainerSpec = {
 	run: "r1",
@@ -58,6 +63,38 @@ describe("checkSpec", () => {
 		if (field !== "cpus") {
 			expect(check({ limits: { ...SPEC.limits, [field]: 1.5 } })).toThrow("whole number");
 		}
+	});
+
+	const on = (kind: NetworkKind, ip?: string) => [
+		{ network: { name: "n", kind, subnet: "10.232.0.0/29" }, ...(ip !== undefined && { ip }) },
+	];
+
+	it.each<[ContainerRole, NetworkKind[]]>([
+		["setup", ["egress"]],
+		["agent", ["sealed"]],
+		["check", []],
+		["peer", ["sealed", "egress"]],
+	])("lets the role %s join %j and no other", (role, kinds) => {
+		expect(check({ role, networks: [] })).not.toThrow();
+		for (const kind of ["sealed", "egress"] as const) {
+			const joining = expect(check({ role, networks: on(kind) }));
+			if (kinds.includes(kind)) joining.not.toThrow();
+			else joining.toThrow(`networks[0] must not be ${kind} for the role ${role}`);
+		}
+	});
+
+	it("refuses a second network that is not for the role", () => {
+		expect(check({ networks: [...on("sealed"), ...on("egress")] })).toThrow("networks[1] must not");
+	});
+
+	it("gives a fixed address to the peer only", () => {
+		expect(check({ role: "peer", networks: on("sealed", "10.232.0.2") })).not.toThrow();
+		expect(check({ role: "agent", networks: on("sealed", "10.232.0.2") })).toThrow(
+			"networks[0].ip is only for the peer",
+		);
+		expect(check({ role: "setup", networks: on("egress", "10.232.0.2") })).toThrow(
+			"networks[0].ip is only for the peer",
+		);
 	});
 
 	it("takes a fraction of a CPU", () => {

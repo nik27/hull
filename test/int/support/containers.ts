@@ -101,7 +101,7 @@ export async function runScript(
 		agentSpec(run, {
 			command: ["node", "/s.mjs", ...args],
 			mounts: [{ host: support(script), container: "/s.mjs", readOnly: true }],
-			networks: networks.map(({ name }) => ({ network: name })),
+			networks: networks.map((network) => ({ network })),
 		}),
 	);
 	if (code !== 0) throw new Error(`${script} exited ${code}: ${stderr}`);

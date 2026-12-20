@@ -155,7 +155,7 @@ export async function setup(options: CheckOptions): Promise<SetupResult> {
 	mkdirSync(home, { mode: 0o700 });
 	if (options.commands.length > 0) {
 		const network = await options.docker.createNetwork(options.run, "egress");
-		const networks = [{ network: network.name }];
+		const networks = [{ network }];
 		const failure = await runCommands({ ...options, role: "setup", work, home, networks });
 		if (failure) return { result: "failed", ...failure };
 	}

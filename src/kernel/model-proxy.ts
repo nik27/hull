@@ -35,6 +35,11 @@ export const API_TARGET = "api.anthropic.com:443";
 
 const UP_MS = 30_000;
 
+/** Parses and re-serializes bodies up to 32 MiB. */
+const PROXY_MEMORY_MB = 1024;
+/** Only relays bytes, but a flood over 50 connections takes about 250 MiB. */
+const TUNNEL_MEMORY_MB = 512;
+
 /**
  * Settled spend plus a reserve no usage line settled yet: the request a proxy that died left open
  * counts at its worst, so the total is never stale.
@@ -72,6 +77,7 @@ async function startPeer(
 	options: PeerOptions & {
 		readonly entry: string;
 		readonly config: unknown;
+		readonly memoryMb: number;
 		readonly onLine: (value: { type?: unknown }) => void;
 	},
 ): Promise<Peer> {
@@ -83,8 +89,12 @@ async function startPeer(
 		user: { uid: 65534, gid: 65534 },
 		env: {},
 		mounts: [],
-		// Bodies up to 32 MiB are parsed and re-serialized.
-		limits: { memoryMb: 1024, cpus: 1, pids: 64, wallSeconds: options.wallSeconds },
+		limits: {
+			memoryMb: options.memoryMb,
+			cpus: 1,
+			pids: 64,
+			wallSeconds: options.wallSeconds,
+		},
 		networks: peerAttachments(options.networks),
 	});
 	container.stdin.end(`${JSON.stringify(options.config)}\n`);
@@ -178,7 +188,13 @@ export async function startProxy(
 		port: PEER_PORT,
 	};
 	const { lines, statuses, onLine } = proxyLedger(options.onUsage);
-	const peer = await startPeer(docker, { ...options, entry: "main.ts", config, onLine });
+	const peer = await startPeer(docker, {
+		...options,
+		entry: "main.ts",
+		config,
+		memoryMb: PROXY_MEMORY_MB,
+		onLine,
+	});
 	return {
 		baseUrl: `http://${host}:${PEER_PORT}`,
 		token,
@@ -202,6 +218,7 @@ export async function startTunnel(docker: Docker, options: PeerOptions): Promise
 		...options,
 		entry: "tunnel.ts",
 		config,
+		memoryMb: TUNNEL_MEMORY_MB,
 		onLine(value) {
 			if (value.type === "connect") connects.push(value as TunnelLine);
 		},
