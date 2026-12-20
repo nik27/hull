@@ -5,13 +5,19 @@ import { globMatcher } from "./refused.ts";
 import { isTestFile } from "./text.ts";
 import { type Input, isRegular, readBlob, type TreeEntry, treeByPath } from "./workspace.ts";
 
-/** Test runner, linter, type checker, build and task runner config, at any depth. */
+/**
+ * Test runner, linter, type checker, build and task runner config, at any depth, and the setup files
+ * a test runner loads by name: one can skip every test.
+ */
 export const CHECK_CONFIGS = [
 	// JavaScript and TypeScript
 	"**/vitest.config.*",
 	"**/vitest.workspace.*",
 	"**/vite.config.*",
 	"**/jest.config.*",
+	"**/jest.setup.*",
+	"**/vitest.setup.*",
+	"**/setupTests.*",
 	"**/playwright.config.*",
 	"**/cypress.config.*",
 	"**/ava.config.*",
@@ -47,6 +53,10 @@ export const CHECK_CONFIGS = [
 	"**/deno.jsonc",
 	// Python
 	"**/pytest.ini",
+	"**/.pytest.ini",
+	"**/pytest.toml",
+	"**/.pytest.toml",
+	"**/conftest.py",
 	"**/tox.ini",
 	"**/noxfile.py",
 	"**/mypy.ini",
@@ -101,8 +111,11 @@ const MAX_TARGET = 4096;
 /** The next word is the directory a command runs in. */
 const INTO = new Set(["cd", "-C", "--dir", "--prefix", "--cwd"]);
 
-/** A test the verify command names is still a test an agent may write; a shell script runs them. */
-const isRunner = (file: string) => !isTestFile(file) || /\.(ba|z)?sh$/.test(file);
+/**
+ * A test that verify names is still a test an agent may write, but only by its own name: any other
+ * file under `test/` may be what runs them.
+ */
+const isRunner = (file: string) => !isTestFile(path.posix.basename(file)) || file.endsWith(".sh");
 
 /** From the root, or `undefined` outside the repository. */
 function within(dir: string, word: string): string | undefined {
@@ -129,14 +142,16 @@ async function scriptsOf(git: Git, input: Input, entry: TreeEntry) {
 /**
  * The base's files the commands name, also through the `package.json` scripts they run. Not a shell:
  * a word that names a file counts, whatever the command does with it, and one that names a script
- * counts in every package, as `pnpm -r`, `--filter` and workspaces reach them.
+ * counts in every package, as `pnpm -r`, `--filter` and workspaces reach them. `dirs` are the
+ * directories the commands run in.
  */
-export async function namedFiles(
+async function namedFiles(
 	git: Git,
 	input: Input,
 	tree: ReadonlyMap<string, TreeEntry>,
 	commands: readonly string[],
-): Promise<Set<string>> {
+): Promise<{ readonly files: ReadonlySet<string>; readonly dirs: ReadonlySet<string> }> {
+	const ranIn = new Set<string>();
 	const found = new Set<string>();
 	/** The file, and each file its links lead to. */
 	const follow = async (file: string) => {
@@ -169,6 +184,7 @@ export async function namedFiles(
 			}
 		}
 		for (const at of dirs) {
+			ranIn.add(at);
 			for (const word of words) {
 				const file = within(at, word);
 				if (file !== undefined && isRunner(file)) await follow(file);
@@ -185,13 +201,19 @@ export async function namedFiles(
 			}
 		}
 	}
-	return found;
+	return { files: found, dirs: ranIn };
 }
+
+/** A package manager takes the nearest `package.json` at or above where it runs. */
+const isAbove = (manifest: string, dir: string) => {
+	const at = path.posix.dirname(manifest);
+	return at === "." || dir === at || dir.startsWith(`${at}/`);
+};
 
 /**
  * The first changed path that decides what verify runs: a check's config, the checks in an existing
- * `package.json`, or a file the verify commands name. A pass after such a change proves little, so a
- * person decides.
+ * `package.json`, a new one where a command would pick it up, or a file the verify commands name. A
+ * pass after such a change proves little, so a person decides.
  */
 export async function checkChange(
 	git: Git,
@@ -201,10 +223,11 @@ export async function checkChange(
 	commands: readonly string[],
 ): Promise<string | undefined> {
 	const tree = await treeByPath(git, input.hostGit, input.commit);
-	const named = await namedFiles(git, input, tree, commands);
+	const { files, dirs } = await namedFiles(git, input, tree, commands);
 	for (const file of changed) {
-		if (named.has(file) || isConfig.some((test) => test(file))) return file;
-		if (path.posix.basename(file).toLowerCase() !== "package.json" || !tree.has(file)) continue;
+		if (files.has(file) || isConfig.some((test) => test(file))) return file;
+		if (path.posix.basename(file).toLowerCase() !== "package.json") continue;
+		if (!tree.has(file) && ![...dirs].some((dir) => isAbove(file, dir))) continue;
 		const before = await manifestKeys(git, input, input.commit, file, CHECK_KEYS);
 		const after = await manifestKeys(git, input, result, file, CHECK_KEYS);
 		if (after === undefined || before !== after) return file;

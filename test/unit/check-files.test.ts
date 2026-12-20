@@ -73,7 +73,16 @@ describe("checkChange", () => {
 		);
 	});
 
-	it("does not flag a new package.json", async () => {
+	it.each<[string, string, string]>([
+		["beside the command", "web/package.json", "cd web && npm test"],
+		["above it", "web/package.json", "npm --prefix web/app test"],
+		["at the root", "package.json", "npm test"],
+	])("flags a new package.json a command would pick up, %s", async (_, file, verify) => {
+		const change = { write: { [file]: pkg({ scripts: { test: "true" } }) } };
+		expect(await found({ "web/app/a.txt": "a" }, change, [verify])).toBe(file);
+	});
+
+	it("does not flag a new package.json elsewhere", async () => {
 		const write = { "pkg/package.json": TESTED };
 		expect(await found({ "a.txt": "a" }, { write }, ["npm test"])).toBeUndefined();
 	});
@@ -85,6 +94,8 @@ describe("checkChange", () => {
 		"biome.json",
 		".eslintrc.json",
 		"pytest.ini",
+		"tests/conftest.py",
+		"src/setupTests.ts",
 		"platform/mix.exs",
 		"app/build.gradle.kts",
 		"Makefile",
@@ -175,11 +186,12 @@ describe("checkChange", () => {
 		expect(await found(base, { write }, verify)).toBeUndefined();
 	});
 
-	it("flags a shell script under test/ that verify runs", async () => {
-		const change = { write: { "test/run.sh": "exit 0" } };
-		expect(await found({ "test/run.sh": "exit 1" }, change, ["sh test/run.sh"])).toBe(
-			"test/run.sh",
-		);
+	it.each([
+		["test/run.sh", "sh test/run.sh"],
+		["test/run.mjs", "node test/run.mjs"],
+		["tests/check.py", "python tests/check.py"],
+	])("flags a runner under a test directory, %s", async (file, verify) => {
+		expect(await found({ [file]: "a" }, { write: { [file]: "b" } }, [verify])).toBe(file);
 	});
 });
 
