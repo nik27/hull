@@ -7,6 +7,7 @@ import { GITHUB } from "../kernel/github.ts";
 import { runTask } from "../kernel/run.ts";
 import { cli } from "./cli.ts";
 import { doctor, hostProbes, render } from "./doctor.ts";
+import { packageVersion } from "./version.ts";
 
 const env = { ...process.env };
 // Read once, then removed so no child process inherits it.
@@ -32,6 +33,8 @@ process.exitCode = await cli(process.argv.slice(2), {
 	pid: process.pid,
 	user: { uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000 },
 	github: GITHUB,
+	version: packageVersion(),
+	node: { version: process.version, path: process.execPath },
 	doctor: () => {
 		const checks = doctor(hostProbes(), env.ANTHROPIC_API_KEY);
 		process.stdout.write(render(checks));

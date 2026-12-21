@@ -129,6 +129,7 @@ const deps = {
 		err += text;
 	},
 	startOf: (pid: number) => (pid === 123 ? "abc" : undefined),
+	node: { version: "v26.13.1", path: "/opt/node/bin/node" },
 } as unknown as CliDeps;
 
 const statsOf = async (...args: string[]) => {
