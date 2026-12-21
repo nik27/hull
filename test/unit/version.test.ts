@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -34,4 +35,33 @@ describe("supportedNode", () => {
 	it("matches package.json engines", () => {
 		expect(pkg.engines.node).toBe(NODE_RANGE);
 	});
+});
+
+describe("the hull command", () => {
+	const root = path.join(import.meta.dirname, "../..");
+	const hull = (flags: string[], arg: string) =>
+		spawnSync(process.execPath, [...flags, path.join(root, pkg.bin.hull), arg], {
+			encoding: "utf8",
+		});
+
+	it("runs hull", () => {
+		const { status, stdout, stderr } = hull([], "--version");
+		expect({ status, stdout, stderr }).toEqual({
+			status: 0,
+			stdout: `hull ${pkg.version}\n`,
+			stderr: "",
+		});
+	});
+
+	it.each([["--version"], ["doctor"]])(
+		"%s on a Node that cannot read TypeScript names it and the range",
+		(arg) => {
+			const { status, stdout, stderr } = hull(["--no-strip-types"], arg);
+			expect({ status, stdout, stderr }).toEqual({
+				status: 1,
+				stdout: "",
+				stderr: `hull: Node ${process.version} (${process.execPath}) is not supported; hull needs Node ${NODE_RANGE}\n`,
+			});
+		},
+	);
 });

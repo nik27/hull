@@ -93,8 +93,8 @@ export interface CliDeps {
 	readonly user: { readonly uid: number; readonly gid: number };
 	readonly doctor: () => number;
 	readonly github: GitHubSite;
-	/** Hull's own version, from package.json. */
-	readonly version: string;
+	/** Hull's own version, from package.json; read only when asked for. */
+	readonly version: () => string;
 	/** The Node running hull. */
 	readonly node: { readonly version: string; readonly path: string };
 }
@@ -572,7 +572,7 @@ export async function cli(args: readonly string[], deps: CliDeps): Promise<numbe
 	try {
 		switch (command) {
 			case "--version":
-				deps.out(`hull ${deps.version}\n`);
+				deps.out(`hull ${deps.version()}\n`);
 				return 0;
 			case "--help":
 			case "-h":

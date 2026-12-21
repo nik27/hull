@@ -72,7 +72,7 @@ function deps(
 		pid: 123,
 		user: { uid: 501, gid: 20 },
 		doctor: () => 0,
-		version: "9.8.7",
+		version: () => "9.8.7",
 		node: { version: "v26.13.1", path: "/opt/node/bin/node" },
 		github: {
 			api: "https://api.invalid",
@@ -818,6 +818,17 @@ describe("--version, --help and the Node guard", () => {
 		expect(USAGE).toContain("hull --version");
 		expect(USAGE).toContain("hull --help");
 		expect(err).toBe("");
+	});
+
+	it("reads the version for --version only, so doctor and the Node message work without it", async () => {
+		const version = () => {
+			throw new Error("no package.json");
+		};
+		const old = { version: "v22.19.0", path: "/n" };
+		expect(await cli(["doctor"], deps(never, { version, doctor: () => 0 }))).toBe(0);
+		expect(await cli(["ls"], deps(never, { version, node: old }))).toBe(1);
+		expect(err).toContain("Node v22.19.0 (/n) is not supported");
+		await expect(cli(["--version"], deps(never, { version }))).rejects.toThrow("no package.json");
 	});
 
 	it("runs on the lowest supported Node", async () => {

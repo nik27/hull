@@ -9,10 +9,10 @@
 	},
 	"packageManager": "pnpm@10.30.3",
 	"bin": {
-		"hull": "src/cli/main.ts"
+		"hull": "src/cli/hull.js"
 	},
 	"scripts": {
-		"hull": "node src/cli/main.ts",
+		"hull": "node src/cli/hull.js",
 		"fast": "biome ci . && tsc -p . && vitest run --project unit",
 		"verify": "pnpm fast && vitest run --project int",
 		"live": "vitest run --project live"

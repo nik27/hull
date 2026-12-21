@@ -676,7 +676,7 @@ describe("hull run --json", () => {
 			pid: process.pid,
 			user: USER,
 			doctor: () => 0,
-			version: "0.0.0",
+			version: () => "0.0.0",
 			node: { version: process.version, path: process.execPath },
 			github: {
 				api: "https://api.invalid",

@@ -15,7 +15,7 @@ Hull installs with Homebrew on macOS and Linux.
 
 ### Changed
 
-- Every command but `doctor` refuses to start on a Node outside `>=26.13 <27`, and names the Node it found.
+- Every command but `doctor` refuses to start on a Node outside `>=26.13 <27`, and names the Node it found. A Node too old to read TypeScript gets that message from every command, not a stack trace.
 
 ## 0.4.2
 
