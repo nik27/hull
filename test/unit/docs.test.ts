@@ -140,6 +140,66 @@ describe("README", () => {
 	});
 });
 
+/** The fenced block that holds `line`. */
+const blockWith = (text: string, line: string) =>
+	[...text.matchAll(FENCE)].map((m) => m[1] ?? "").find((block) => block.includes(line));
+
+describe("the public docs", () => {
+	const CONTRIBUTING = "CONTRIBUTING.md";
+	const FILES = ["README.md", CONTRIBUTING, "SECURITY.md", "CODE_OF_CONDUCT.md", "CHANGELOG.md"];
+
+	/** GitHub's anchor for a heading of plain words. */
+	const anchors = (text: string) =>
+		[...text.matchAll(/^#+ (.+)$/gm)].map((m) => (m[1] ?? "").toLowerCase().replace(/ /g, "-"));
+
+	it.each(FILES)("%s links only to files and headings that exist", (file) => {
+		const targets = [...read(file).matchAll(/\]\((?!https:)([^)]+)\)/g)].map((m) => m[1] ?? "");
+		const broken = targets.filter((target) => {
+			const [to = "", anchor] = target.split("#");
+			const linked = to === "" ? file : to;
+			if (!existsSync(path.join(ROOT, linked))) return true;
+			return anchor !== undefined && !anchors(read(linked)).includes(anchor);
+		});
+		expect(broken).toEqual([]);
+	});
+
+	it.each(FILES)("%s names only hull commands and flags the CLI has", (file) => {
+		expect(unknownCommands(read(file)).unknown).toEqual([]);
+	});
+
+	it("README installs with Homebrew first, and from a clone as CONTRIBUTING.md does", () => {
+		const readme = read("README.md");
+		const brew = readme.indexOf("brew install nik27/tap/hull");
+		expect(brew).toBeGreaterThan(-1);
+		expect(brew).toBeLessThan(readme.indexOf("git clone"));
+		const clone = blockWith(readme, "git clone");
+		expect(clone).toContain("pnpm link --global");
+		expect(blockWith(read(CONTRIBUTING), "git clone")).toBe(clone);
+	});
+
+	it("CONTRIBUTING.md names only paths and package scripts that exist", () => {
+		const text = read(CONTRIBUTING);
+		const named = namedPaths(text);
+		expect(named.length).toBeGreaterThan(0);
+		expect(named.filter((p) => !existsSync(path.join(ROOT, p)))).toEqual([]);
+		const { scripts } = JSON.parse(read("package.json"));
+		const used = codeLines(text).flatMap((line) => line.match(/^pnpm ([a-z]+)/)?.[1] ?? []);
+		expect(used).toEqual(expect.arrayContaining(["fast", "verify"]));
+		const own = ["install", "link", "setup"];
+		expect(used.filter((name) => !own.includes(name) && !(name in scripts))).toEqual([]);
+	});
+
+	it("SECURITY.md sends a report to GitHub's private form", () => {
+		expect(read("SECURITY.md")).toContain("https://github.com/nik27/hull/security/advisories/new");
+	});
+
+	it("CHANGELOG.md has a section for the packaged version", () => {
+		const { version } = JSON.parse(read("package.json"));
+		const versions = [...read("CHANGELOG.md").matchAll(/^## (\S+)$/gm)].map((m) => m[1]);
+		expect(versions).toContain(version);
+	});
+});
+
 describe("licence", () => {
 	it("is Apache-2.0 in LICENSE and package.json", () => {
 		const text = read("LICENSE");
