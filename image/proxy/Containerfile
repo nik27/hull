@@ -1,0 +1,10 @@
+# The model proxy: pinned Node and the proxy's own files, nothing else. Context: src/kernel/proxy.
+ARG BASE
+FROM ${BASE}
+USER root
+# The wall limit every hull container starts under.
+RUN install -m 0711 /usr/bin/timeout /usr/local/bin/hull-wall
+COPY *.ts /opt/hull/proxy/
+RUN chmod 0755 /opt/hull /opt/hull/proxy && chmod 0444 /opt/hull/proxy/*.ts
+ENTRYPOINT []
+USER 65534:65534
