@@ -12,7 +12,7 @@ Hull runs Claude Code on one task in your repository, sealed in containers, and 
 ## What it seals
 
 - The agent works in a container on a sealed Docker network. Its only way out is a proxy that forwards model calls to the Anthropic API. No DNS, no internet, no route to your machine.
-- Your API key never enters a container. It goes to the proxy over stdin, and the proxy enforces the run's spend cap.
+- Your API key never enters a container that runs the agent, setup or verify. It goes over stdin to the run's proxy, a container of its own, which enforces the spend cap.
 - Setup (installing dependencies) runs once, on your base commit, before the agent starts. Verify runs with no network, in a fresh checkout of the result.
 - Hull builds the result commit itself. It refuses changes to CI workflows, `CLAUDE.md`, `.claude/`, `.hull.json` and similar paths, stops when the agent changes dependency manifests or lockfiles, or what verify runs (`package.json` scripts, test and lint config, shared test setup such as `conftest.py`, a script your verify commands name), and scans everything it stores for your key and tokens.
 - A reviewer agent reads the passing result. Blocking findings get one fix round, and verify runs again.

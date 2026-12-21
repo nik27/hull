@@ -21,7 +21,8 @@ Only the latest release gets fixes. Upgrade with `brew upgrade hull`.
 ## What counts
 
 - A container reaching anything it shouldn't: your machine, another run, or the internet, other than setup's network and the agent's way to the model API.
-- An API key or a GitHub token reaching a container, a branch, a pull request, a log or a run's record. The same for a subscription token anywhere but the agent's container.
+- An API key in any container but the run's proxy, a subscription token in any but the agent's, or a GitHub token in any at all.
+- Any of those in a branch, a pull request, a log or a run's record.
 - A run reported `delivered` when verify did not pass on the result, or when the result changed something hull says it refuses.
 - Spend past the cap on an API-key run.
 - Text an agent wrote, or an issue or log passed with `--context`, making hull or your terminal run something, or getting out of its fence in a pull request.
