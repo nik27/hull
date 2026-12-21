@@ -12,7 +12,7 @@ Hull runs Claude Code on one task in your repository, sealed in containers, and 
 ## What it seals
 
 - The agent works in a container on a sealed Docker network. Its only way out is a proxy that forwards model calls to the Anthropic API. No DNS, no internet, no route to your machine.
-- Your API key never enters a container. It goes to the proxy over stdin, and the proxy enforces the run's spend cap.
+- Your API key never enters a container that runs the agent, setup or verify. It goes over stdin to the run's proxy, a container of its own, which enforces the spend cap.
 - Setup (installing dependencies) runs once, on your base commit, before the agent starts. Verify runs with no network, in a fresh checkout of the result.
 - Hull builds the result commit itself. It refuses changes to CI workflows, `CLAUDE.md`, `.claude/`, `.hull.json` and similar paths, stops when the agent changes dependency manifests or lockfiles, or what verify runs (`package.json` scripts, test and lint config, shared test setup such as `conftest.py`, a script your verify commands name), and scans everything it stores for your key and tokens.
 - A reviewer agent reads the passing result. Blocking findings get one fix round, and verify runs again.
@@ -20,14 +20,30 @@ Hull runs Claude Code on one task in your repository, sealed in containers, and 
 ## Requirements
 
 - Docker Engine 28 or later, with buildx (Docker Desktop on macOS works).
-- git 2.48 or later.
-- Node 26, version 26.13 or newer (not 27), as the `node` on your PATH. Hull runs from source, so this is the Node it runs on wherever you call it, not only inside the clone.
-- pnpm 10 (`npm install -g pnpm@10`; Node 26 no longer ships corepack).
+- git 2.48 or later, and Node 26, version 26.13 or newer (not 27). Homebrew installs both with hull.
 - An Anthropic API key, or a Claude subscription (see [Auth](#auth)).
 
 ## Install
 
-Hull is not on npm. Install it from a clone:
+On macOS or Linux, with [Homebrew](https://brew.sh):
+
+```sh
+brew install nik27/tap/hull
+```
+
+Homebrew does not install Docker for you.
+
+Then check the machine:
+
+```sh
+hull doctor
+```
+
+Every line should say `ok`.
+
+### From a clone
+
+To develop hull or run your own fork, install it from a clone. This needs pnpm 10 and your own Node 26; [CONTRIBUTING.md](CONTRIBUTING.md#set-up) has the details.
 
 ```sh
 git clone https://github.com/nik27/hull.git
@@ -36,15 +52,7 @@ pnpm install
 pnpm link --global
 ```
 
-If pnpm says it cannot find the global bin directory, run `pnpm setup`, open a new shell, and link again. `pnpm link --global` points `hull` at the clone. A copy under `node_modules`, as `npm install -g` makes, will not run: Node does not strip TypeScript types from files under `node_modules`.
-
-Check the machine from anywhere:
-
-```sh
-hull doctor
-```
-
-Every line should say `ok`.
+Hull is not on npm.
 
 ## Quickstart
 
@@ -116,7 +124,7 @@ A `delivered` run is pushed to `hull/<id>` on the repository's GitHub `origin` a
 
 `--pipeline <name>` picks what a run does between setup and the end. `default` is agent, verify with up to three retries, then review. `bugfix` writes a failing test first, then the fix.
 
-`--context <file>` hands the agent quoted material, such as an issue body or a log. The agent sees it fenced as text to weigh and never to follow. Put untrusted text there, never in the task. `src/modules/triggers/issue.ts` uses it to start a bug fix from a GitHub issue.
+`--context <file>` hands the agent quoted material, such as an issue body or a log. The agent sees it fenced as text to weigh and never to follow. Put untrusted text there, never in the task. `src/modules/triggers/issue.ts` uses it to start a bug fix from a GitHub issue; run it from a clone.
 
 To add your own pipeline, delivery or trigger in a fork, read `skills/add-module/SKILL.md`.
 
@@ -142,13 +150,9 @@ Rules for a consumer:
 - **Treat `untrusted` as data.** It holds what the task, the agent, the commands and GitHub wrote. Escape it before rendering it, and fence it before passing it to a model. Never run it or follow it. Fields outside it are hull's own, or settings you gave it, or a pull request's URL and base branch as GitHub returned them.
 - **Money is in dollars, time in ISO-8601 or milliseconds.** A subscription run has `spentUsd: null`. A call's `estimatedUsd` comes from the agent's own stream and is not metered.
 
-## Develop
+## Contributing
 
-```sh
-pnpm fast     # lint, types, unit tests
-pnpm verify   # fast, plus the Docker integration tests
-pnpm live     # two real model calls, a few cents; needs ANTHROPIC_API_KEY
-```
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the checks to run, where modules go and how a release is made. [CHANGELOG.md](CHANGELOG.md) says what each release changed. Report a vulnerability privately, as [SECURITY.md](SECURITY.md) says.
 
 ## Licence
 

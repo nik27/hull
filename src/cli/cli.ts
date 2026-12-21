@@ -34,6 +34,7 @@ import {
 } from "../kernel/store.ts";
 import { deliveries, pipelines } from "../modules/index.ts";
 import { jsonLine, jsonStream, runJson, showJson } from "./json.ts";
+import { NODE_RANGE, supportedNode } from "./node.ts";
 import {
 	branchText,
 	dollars,
@@ -55,6 +56,8 @@ export const USAGE = `usage:
   hull show <id> [--follow] [--json]
   hull stop <id>
   hull doctor
+  hull --version
+  hull --help
 `;
 
 const DEFAULT_PIPELINE = "default";
@@ -90,6 +93,10 @@ export interface CliDeps {
 	readonly user: { readonly uid: number; readonly gid: number };
 	readonly doctor: () => number;
 	readonly github: GitHubSite;
+	/** Hull's own version, from package.json; read only when asked for. */
+	readonly version: () => string;
+	/** The Node running hull. */
+	readonly node: { readonly version: string; readonly path: string };
 }
 
 class UsageError extends Error {}
@@ -555,8 +562,22 @@ async function stopRun(args: readonly string[], deps: CliDeps): Promise<number> 
 
 export async function cli(args: readonly string[], deps: CliDeps): Promise<number> {
 	const [command, ...rest] = args;
+	// doctor reports the Node itself, so it still runs on one hull refuses.
+	if (command !== "doctor" && !supportedNode(deps.node.version)) {
+		deps.err(
+			`hull: Node ${deps.node.version} (${deps.node.path}) is not supported; hull needs Node ${NODE_RANGE}\n`,
+		);
+		return 1;
+	}
 	try {
 		switch (command) {
+			case "--version":
+				deps.out(`hull ${deps.version()}\n`);
+				return 0;
+			case "--help":
+			case "-h":
+				deps.out(USAGE);
+				return 0;
 			case "run":
 				return await run(rest, deps);
 			case "deliver":

@@ -25,6 +25,21 @@ describe("doctor", () => {
 		expect(ok(probes)[name]).toBe(false);
 	});
 
+	it("names the running Node's path and the range it needs", () => {
+		const node = doctor({
+			...GOOD,
+			node: () => "v22.19.0 /Users/me/.asdf/installs/nodejs/22.19.0/bin/node",
+		}).find((c) => c.name === "node");
+		expect(node).toEqual({
+			name: "node",
+			ok: false,
+			detail: "v22.19.0 at /Users/me/.asdf/installs/nodejs/22.19.0/bin/node (needs >=26.13 <27)",
+		});
+		expect(doctor({ ...GOOD, node: () => "v26.15.1 /opt/homebrew/opt/node/bin/node" })[3]?.ok).toBe(
+			true,
+		);
+	});
+
 	it("fails a probe that throws with its first line, and renders one line per check", () => {
 		const docker = () => {
 			throw new Error("Cannot connect to the Docker daemon\nmore");

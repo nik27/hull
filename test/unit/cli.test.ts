@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { type CliDeps, cli } from "../../src/cli/cli.ts";
+import { type CliDeps, cli, USAGE } from "../../src/cli/cli.ts";
 import { FIELDS } from "../../src/cli/json.ts";
 import { MAX_PART } from "../../src/kernel/brief.ts";
 import type { Docker } from "../../src/kernel/docker/docker.ts";
@@ -72,6 +72,8 @@ function deps(
 		pid: 123,
 		user: { uid: 501, gid: 20 },
 		doctor: () => 0,
+		version: () => "9.8.7",
+		node: { version: "v26.13.1", path: "/opt/node/bin/node" },
 		github: {
 			api: "https://api.invalid",
 			fetch: () => Promise.reject(new Error("no network")),
@@ -799,4 +801,65 @@ describe("--json", () => {
 			vi.useRealTimers();
 		}
 	});
+});
+
+describe("--version, --help and the Node guard", () => {
+	const never = () => Promise.reject(new Error("no run"));
+
+	it("prints the version and exits 0", async () => {
+		expect(await cli(["--version"], deps(never))).toBe(0);
+		expect(out).toBe("hull 9.8.7\n");
+		expect(err).toBe("");
+	});
+
+	it.each([["--help"], ["-h"]])("%s prints usage on stdout and exits 0", async (flag) => {
+		expect(await cli([flag], deps(never))).toBe(0);
+		expect(out).toBe(USAGE);
+		expect(USAGE).toContain("hull --version");
+		expect(USAGE).toContain("hull --help");
+		expect(err).toBe("");
+	});
+
+	it("reads the version for --version only, so doctor and the Node message work without it", async () => {
+		const version = () => {
+			throw new Error("no package.json");
+		};
+		const old = { version: "v22.19.0", path: "/n" };
+		expect(await cli(["doctor"], deps(never, { version, doctor: () => 0 }))).toBe(0);
+		expect(await cli(["ls"], deps(never, { version, node: old }))).toBe(1);
+		expect(err).toContain("Node v22.19.0 (/n) is not supported");
+		await expect(cli(["--version"], deps(never, { version }))).rejects.toThrow("no package.json");
+	});
+
+	it("runs on the lowest supported Node", async () => {
+		const node = { version: "v26.13.0", path: "/n" };
+		expect(await cli(["--version"], deps(never, { node }))).toBe(0);
+	});
+
+	it.each([["v26.12.0"], ["v27.0.0"], ["v22.19.0"]])(
+		"refuses every command but doctor on Node %s, naming it and the range",
+		async (version) => {
+			const node = { version, path: "/usr/local/bin/node" };
+			let doctored = 0;
+			const more = {
+				node,
+				doctor: () => {
+					doctored += 1;
+					return 0;
+				},
+			};
+			for (const args of [["--version"], ["--help"], ["ls"], ["run", "a task"], ["stop", "x"]]) {
+				err = "";
+				out = "";
+				expect(await cli(args, deps(never, more))).toBe(1);
+				expect(err).toBe(
+					`hull: Node ${version} (/usr/local/bin/node) is not supported; hull needs Node >=26.13 <27\n`,
+				);
+				expect(out).toBe("");
+			}
+			expect(tasks).toEqual([]);
+			expect(await cli(["doctor"], deps(never, more))).toBe(0);
+			expect(doctored).toBe(1);
+		},
+	);
 });

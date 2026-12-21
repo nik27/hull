@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { dockerEnv } from "../kernel/docker/cli.ts";
 import { MIN_ENGINE_MAJOR, parseEngineMajor } from "../kernel/docker/engine.ts";
+import { NODE_RANGE, supportedNode } from "./node.ts";
 
 export interface Check {
 	readonly name: string;
@@ -8,7 +9,7 @@ export interface Check {
 	readonly detail: string;
 }
 
-/** A throw fails the check. */
+/** A throw fails the check. `node` gives the running version, then optionally a space and its path. */
 export type Probes = Record<"docker" | "buildx" | "git" | "node", () => string>;
 
 function atLeast(version: string, [major, minor]: readonly [number, number]): boolean {
@@ -26,10 +27,11 @@ const RULES: Record<keyof Probes, (out: string) => [ok: boolean, detail: string]
 		const version = /^git version (\d+\.\d+)/.exec(out)?.[1] ?? "?";
 		return [atLeast(version, [2, 48]), `${version} (needs 2.48+)`];
 	},
-	node: (out) => [
-		atLeast(out.replace(/^v/, ""), [26, 13]) && out.startsWith("v26."),
-		`${out} (needs 26.13+)`,
-	],
+	node: (out) => {
+		const [version = "", ...where] = out.split(" ");
+		const at = where.length > 0 ? ` at ${where.join(" ")}` : "";
+		return [supportedNode(version), `${version}${at} (needs ${NODE_RANGE})`];
+	},
 };
 
 /** A key with whitespace (a trailing newline) gives a 500 on every request, so it is refused. */
@@ -70,7 +72,7 @@ export function hostProbes(env: NodeJS.ProcessEnv = process.env): Probes {
 		docker: () => run("docker", ["version", "--format", "{{.Server.Version}}"], docker),
 		buildx: () => run("docker", ["buildx", "version"], docker),
 		git: () => run("git", ["--version"], { PATH: env.PATH ?? "" }),
-		node: () => process.version,
+		node: () => `${process.version} ${process.execPath}`,
 	};
 }
 

@@ -1,4 +1,4 @@
-# The full suite, sealing probes included, on native Linux Docker, and the README's install path.
+# The full suite, sealing probes included, on native Linux Docker, and the install from a clone.
 name: linux
 
 on:
@@ -37,7 +37,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
 
-  # The README's Requirements and Install sections, on a runner with no pnpm of its own.
+  # The clone install in README.md and CONTRIBUTING.md, on a runner with no pnpm of its own.
   install:
     runs-on: ubuntu-latest
     timeout-minutes: 15
